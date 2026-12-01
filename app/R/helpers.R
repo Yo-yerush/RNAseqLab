@@ -378,9 +378,9 @@ collapse_unique_values <- function(x) {
 }
 
 make_overlapped_te_gene_table <- function(de_df, overlaps, alpha = 0.05, lfc_cutoff = 1,
-                                          direction = c("all", "up", "down")) {
+                                          direction = c("all", "up", "down"), p_col = "padj") {
   direction <- match.arg(direction)
-  de <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de$gene_id <- clean_tair_id(de$gene_id)
   if (direction == "up") de <- de[de$DE_class == "up", , drop = FALSE]
   if (direction == "down") de <- de[de$DE_class == "down", , drop = FALSE]
@@ -588,7 +588,7 @@ run_overlapped_te_analysis <- function(de_df, region = c("upstream", "downstream
                                        alpha = 0.05, lfc_cutoff = 1,
                                        gene_ranges_file = DEFAULT_TAIR_GENE_RANGES_URL,
                                        te_file = DEFAULT_TAIR_TE_URL,
-                                       include_tegs = TRUE) {
+                                       include_tegs = TRUE, p_col = "padj") {
   region <- match.arg(region)
   direction <- match.arg(direction)
   if (is.null(de_df) || nrow(de_df) == 0) stop("DE table is empty.")
@@ -612,7 +612,7 @@ run_overlapped_te_analysis <- function(de_df, region = c("upstream", "downstream
   # # if (length(missing_annotation_cols) > 0) {
   # #   de <- merge_with_description(de)
   # # }
-  de <- classify_de(de, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de <- classify_de(de, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   if (direction == "up") deg <- de[de$DE_class == "up", , drop = FALSE]
   if (direction == "down") deg <- de[de$DE_class == "down", , drop = FALSE]
   if (direction == "all") deg <- de[de$DE_class %in% c("up", "down"), , drop = FALSE]
@@ -633,7 +633,9 @@ run_overlapped_te_analysis <- function(de_df, region = c("upstream", "downstream
       overlaps <- keep_genes_with_both_region_overlaps(overlaps)
     }
   }
-  gene_table <- make_overlapped_te_gene_table(de, overlaps, alpha = alpha, lfc_cutoff = lfc_cutoff, direction = direction)
+  gene_table <- make_overlapped_te_gene_table(
+    de, overlaps, alpha = alpha, lfc_cutoff = lfc_cutoff, direction = direction, p_col = p_col
+  )
   family_counts <- make_overlapped_te_family_counts(overlaps)
   list(overlaps = overlaps, gene_table = gene_table, family_counts = family_counts,
        te_ranges = te_ranges, all_gene_ranges = all_gene_ranges,
@@ -842,17 +844,28 @@ standardize_de_table <- function(df, description_df = NULL, merge_default_descri
   } else if (isTRUE(merge_default_description)) {
     df <- merge_with_description(df)
   }
+  attr(df, "has_raw_p_values") <- !is.null(p_col)
   df
 }
 
-classify_de <- function(df, alpha = 0.05, lfc_cutoff = 1) {
+gene_p_values <- function(df, p_col = "padj") {
+  df[[p_col]] %||% rep(NA_real_, nrow(df))
+}
+
+gene_p_value_label <- function(p_col) {
+  if (identical(p_col, "pValue")) "Raw p-value" else "Adjusted p-value"
+}
+
+classify_de <- function(df, alpha = 0.05, lfc_cutoff = 1, p_col = "padj") {
   if (nrow(df) == 0) {
     df$DE_class <- character(0)
     return(df)
   }
+  p <- gene_p_values(df, p_col)
+  significant <- !is.na(p) & p < alpha & !is.na(df$log2FoldChange)
   df$DE_class <- "not_significant"
-  df$DE_class[!is.na(df$padj) & df$padj < alpha & df$log2FoldChange >= lfc_cutoff] <- "up"
-  df$DE_class[!is.na(df$padj) & df$padj < alpha & df$log2FoldChange <= -lfc_cutoff] <- "down"
+  df$DE_class[significant & df$log2FoldChange >= lfc_cutoff] <- "up"
+  df$DE_class[significant & df$log2FoldChange <= -lfc_cutoff] <- "down"
   df
 }
 
@@ -875,27 +888,27 @@ plot_theme_choice <- function(plot_theme = "classic", base_size = 12, font_famil
 make_volcano_plot <- function(df, alpha = 0.05, lfc_cutoff = 1, title = "Volcano plot",
                               point_size = 1, point_alpha = 0.65,
                               color_up = "#B2182B", color_down = "#2166AC", color_ns = "grey70",
-                              plot_theme = "classic", font_family = "serif") {
-  df <- classify_de(df, alpha, lfc_cutoff)
-  df$neg_log10_padj <- -log10(pmax(df$padj, .Machine$double.xmin))
-  ggplot2::ggplot(df, ggplot2::aes(x = log2FoldChange, y = neg_log10_padj, color = DE_class)) +
+                              plot_theme = "classic", font_family = "serif", p_col = "padj") {
+  df <- classify_de(df, alpha, lfc_cutoff, p_col = p_col)
+  df$neg_log10_p <- -log10(pmax(gene_p_values(df, p_col), .Machine$double.xmin))
+  ggplot2::ggplot(df, ggplot2::aes(x = log2FoldChange, y = neg_log10_p, color = DE_class)) +
     ggplot2::geom_point(alpha = point_alpha, size = point_size) +
     ggplot2::geom_vline(xintercept = c(-lfc_cutoff, lfc_cutoff), linetype = "dashed", linewidth = 0.3) +
     ggplot2::geom_hline(yintercept = -log10(alpha), linetype = "dashed", linewidth = 0.3) +
     ggplot2::scale_color_manual(values = c(up = color_up, down = color_down, not_significant = color_ns)) +
     plot_theme_choice(plot_theme, base_size = 12, font_family = font_family) +
-    ggplot2::labs(x = "log2 fold change", y = "-log10 adjusted p-value", color = "Class", title = title)
+    ggplot2::labs(x = "log2 fold change", y = paste("-log10", tolower(gene_p_value_label(p_col))), color = "Class", title = title)
 }
 
 make_ma_plot <- function(df, alpha = 0.05, lfc_cutoff = 1, title = "MA plot",
                          point_size = 1, point_alpha = 0.65,
                          color_up = "#B2182B", color_down = "#2166AC", color_ns = "grey70",
-                         plot_theme = "classic", font_family = "serif") {
+                         plot_theme = "classic", font_family = "serif", p_col = "padj") {
   if (!"baseMean" %in% names(df)) {
     stop("A true MA plot requires a baseMean/mean-expression column. It is available after running DESeq2 from RSEM files, or in uploaded CSVs that include baseMean.")
   }
   df <- df[!is.na(df$baseMean) & df$baseMean > 0, , drop = FALSE]
-  df <- classify_de(df, alpha, lfc_cutoff)
+  df <- classify_de(df, alpha, lfc_cutoff, p_col = p_col)
   ns_df <- df[df$DE_class == "not_significant", , drop = FALSE]
   sig_df <- df[df$DE_class %in% c("up", "down"), , drop = FALSE]
   ggplot2::ggplot(df, ggplot2::aes(x = baseMean, y = log2FoldChange, color = DE_class)) +
@@ -1314,7 +1327,7 @@ scan_featurecounts_file <- function(path) {
 
 prepare_expression_heatmap <- function(vst_counts, de_table, coldata = NULL,
     gene_mode = c("variable", "significant"), transform = c("vst", "zscore"),
-    top_n = 50, alpha = 0.05, lfc_cutoff = 1) {
+    top_n = 50, alpha = 0.05, lfc_cutoff = 1, p_col = "padj") {
   gene_mode <- match.arg(gene_mode); transform <- match.arg(transform)
   if (is.null(vst_counts) || !"gene_id" %in% names(vst_counts)) stop("Expression heatmap requires a completed DESeq2 count-data analysis.")
   sample_cols <- setdiff(names(vst_counts), "gene_id")
@@ -1332,8 +1345,9 @@ prepare_expression_heatmap <- function(vst_counts, de_table, coldata = NULL,
     if (is.null(de_table) || !"gene_id" %in% names(de_table)) stop("A DE results table is required for this gene selection.")
     match_col <- if ("original_gene_id" %in% names(de_table)) "original_gene_id" else "gene_id"
     de_ids <- clean_gene_id(de_table[[match_col]])
-    keep <- is.finite(de_table$padj) & de_table$padj <= alpha & is.finite(de_table$log2FoldChange) & abs(de_table$log2FoldChange) >= lfc_cutoff
-    ord <- order(de_table$padj[keep], -abs(de_table$log2FoldChange[keep]), na.last = TRUE)
+    p <- gene_p_values(de_table, p_col)
+    keep <- is.finite(p) & p <= alpha & is.finite(de_table$log2FoldChange) & abs(de_table$log2FoldChange) >= lfc_cutoff
+    ord <- order(p[keep], -abs(de_table$log2FoldChange[keep]), na.last = TRUE)
     gene_ids <- head(unique(de_ids[keep][ord]), top_n)
   }
   gene_ids <- unique(gene_ids[nzchar(gene_ids) & gene_ids %in% rownames(mat)])
@@ -1589,16 +1603,16 @@ gsea_pathway_gene_table <- function(gsea_result, pathway, leading_only = FALSE) 
 make_gsea_pathway_volcano <- function(gsea_result, pathway, alpha = 0.05, lfc_cutoff = 1,
                                       color_up = "#B2182B", color_down = "#2166AC", color_ns = "#B3B3B3",
                                       point_size = 1, point_alpha = 0.65,
-                                      plot_theme = "classic", font_family = "serif") {
+                                      plot_theme = "classic", font_family = "serif", p_col = "padj") {
   if (is.null(pathway) || !pathway %in% names(gsea_result$pathways)) stop("Select a GSEA pathway.")
   d <- gsea_result$mapped_de
   members <- d$.gsea_gene_id %in% gsea_result$pathways[[pathway]]
   d <- d[members, , drop = FALSE]
   if (!nrow(d)) stop("No loaded genes match the selected GSEA pathway.")
-  d <- classify_de(d, alpha = alpha, lfc_cutoff = lfc_cutoff)
-  d$neglog10padj <- -log10(pmax(as.numeric(d$padj), .Machine$double.xmin))
+  d <- classify_de(d, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
+  d$neg_log10_p <- -log10(pmax(gene_p_values(d, p_col), .Machine$double.xmin))
   term <- unname(gsea_result$labels[pathway]); if (is.na(term) || !nzchar(term)) term <- pathway
-  ggplot2::ggplot(d, ggplot2::aes(log2FoldChange, neglog10padj, color = DE_class)) +
+  ggplot2::ggplot(d, ggplot2::aes(log2FoldChange, neg_log10_p, color = DE_class)) +
     ggplot2::geom_point(size = point_size, alpha = point_alpha) +
     ggplot2::scale_color_manual(
       values = c(up = color_up, down = color_down, not_significant = color_ns),
@@ -1607,7 +1621,8 @@ make_gsea_pathway_volcano <- function(gsea_result, pathway, alpha = 0.05, lfc_cu
     ggplot2::geom_vline(xintercept = c(-lfc_cutoff, lfc_cutoff), linetype = 2, color = "grey55") +
     ggplot2::geom_hline(yintercept = -log10(alpha), linetype = 2, color = "grey55") +
     plot_theme_choice(plot_theme, base_size = 12, font_family = font_family) +
-    ggplot2::labs(title = term, subtitle = pathway, x = "log2 fold change", y = "-log10 adjusted p-value", color = "Class")
+    ggplot2::labs(title = term, subtitle = pathway, x = "log2 fold change",
+                  y = paste("-log10", tolower(gene_p_value_label(p_col))), color = "Class")
 }
 
 run_deseq2_from_rsem <- function(folder, coldata, treatment, control, lfc_shrink = FALSE, min_count = 10,
@@ -1927,7 +1942,7 @@ run_dtu_analysis <- function(transcript_data, de_df = NULL, norm_counts = NULL,
                              min_feature_count = 10, min_feature_prop = 0.05,
                              min_samples = 2, fdr_cutoff = 0.05,
                              min_delta_usage = 0.1, dge_alpha = 0.05,
-                             dge_lfc_cutoff = 1, seed = 123) {
+                             dge_lfc_cutoff = 1, seed = 123, dge_p_col = "padj") {
   required <- c("DRIMSeq", "stageR")
   missing <- required[!vapply(required, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing)) stop("Missing required packages: ", paste(missing, collapse = ", "),
@@ -2144,8 +2159,10 @@ run_dtu_analysis <- function(transcript_data, de_df = NULL, norm_counts = NULL,
     gene_summary <- merge(gene_summary, dge, by = "gene_key", all.x = TRUE, sort = FALSE)
     gene_summary$gene_key <- NULL
   }
-  gene_summary$DGE <- !is.na(gene_summary$padj) & gene_summary$padj <= dge_alpha &
-    !is.na(gene_summary$log2FoldChange) & abs(gene_summary$log2FoldChange) >= dge_lfc_cutoff
+  dge_p <- gene_p_values(gene_summary, dge_p_col)
+  dge_lfc <- gene_summary[["log2FoldChange"]] %||% rep(NA_real_, nrow(gene_summary))
+  gene_summary$DGE <- !is.na(dge_p) & dge_p <= dge_alpha &
+    !is.na(dge_lfc) & abs(dge_lfc) >= dge_lfc_cutoff
   gene_summary$Analysis_class <- ifelse(gene_summary$DGE & gene_summary$DTU, "DGE + DTU",
     ifelse(gene_summary$DGE, "DGE only", ifelse(gene_summary$DTU, "DTU only", "Neither")))
   gene_summary <- gene_summary[order(gene_summary$gene_FDR, -gene_summary$max_abs_delta_usage, na.last = TRUE), , drop = FALSE]
@@ -2897,14 +2914,14 @@ run_deseq2_from_count_matrix <- function(counts_file, coldata, treatment, contro
 }
 
 deseq_comparison_significant_sets <- function(all_comparisons, alpha = 0.05, lfc_cutoff = 1,
-                                             direction_filters = NULL) {
+                                             direction_filters = NULL, p_col = "padj") {
   if (is.null(all_comparisons) || is.null(all_comparisons$tables) || length(all_comparisons$tables) == 0) {
     return(list())
   }
   Map(function(tbl, comparison_name) {
     direction <- direction_filters[[comparison_name]] %||% "all"
     if (!direction %in% c("all", "up", "down")) direction <- "all"
-    tbl <- classify_de(tbl, alpha = alpha, lfc_cutoff = lfc_cutoff)
+    tbl <- classify_de(tbl, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
     classes <- if (identical(direction, "all")) c("up", "down") else direction
     sort(unique(tbl$gene_id[tbl$DE_class %in% classes]))
   }, all_comparisons$tables, names(all_comparisons$tables))
@@ -3151,14 +3168,14 @@ add_go_bp_column <- function(df, orgdb = "org.At.tair.db", keytype = "TAIR") {
 run_topgo_enrichment <- function(de_df, direction = c("up", "down", "all"), ontology = "BP", alpha = 0.05, lfc_cutoff = 1,
                                  p_cutoff = 0.01, algorithm = "weight01", statistic = "fisher",
                                  orgdb = "org.At.tair.db", topgo_id = "entrez", keytype = NULL,
-                                 custom_go_map = NULL) {
+                                 custom_go_map = NULL, p_col = "padj") {
   direction <- match.arg(direction)
   required <- if (is.null(custom_go_map)) c("topGO", "GO.db", "AnnotationDbi", orgdb) else c("topGO", "GO.db")
   missing <- required[!vapply(required, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing)) stop("Missing required packages: ", paste(missing, collapse = ", "))
   suppressPackageStartupMessages(library(topGO))
   suppressPackageStartupMessages(library(GO.db))
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
 
   if (!is.null(custom_go_map)) {
     bg <- unique(clean_gene_id(de_df$gene_id))
@@ -3256,7 +3273,7 @@ parse_go_ids <- function(go_ids) {
 
 make_go_gene_table <- function(de_df, go_ids, ontology = "BP", orgdb = "org.At.tair.db",
                                keytype = "TAIR", alpha = 0.05, lfc_cutoff = 1,
-                               custom_go_map = NULL) {
+                               custom_go_map = NULL, p_col = "padj") {
   go_ids <- parse_go_ids(go_ids)
   ontology <- toupper(as.character(ontology %||% "ALL"))
   filter_ontology <- length(ontology) == 1 && ontology %in% c("BP", "MF", "CC")
@@ -3264,7 +3281,7 @@ make_go_gene_table <- function(de_df, go_ids, ontology = "BP", orgdb = "org.At.t
   missing <- required[!vapply(required, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing)) stop("Missing required packages: ", paste(missing, collapse = ", "))
 
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
 
   if (!is.null(custom_go_map)) {
     de_df$.go_lookup_key <- clean_gene_id(de_df$gene_id)
@@ -3404,9 +3421,9 @@ run_msigdb_hallmark_enrichment <- function(de_df, direction = c("up", "down", "a
                                            species = "Homo sapiens", keytype = "SYMBOL",
                                            alpha = 0.05, lfc_cutoff = 1,
                                            min_set_size = 5, max_set_size = 500,
-                                           p_adjust_method = "BH") {
+                                           p_adjust_method = "BH", p_col = "padj") {
   direction <- match.arg(direction)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   universe <- unique(normalize_msigdb_gene_ids(de_df$gene_id, keytype))
   universe <- universe[!is.na(universe) & nzchar(universe)]
   if (length(universe) < 5) stop("Too few background genes after applying Gene ID type '", keytype, "'.")
@@ -3462,9 +3479,9 @@ parse_hallmark_ids <- function(hallmark_ids) {
 }
 
 make_msigdb_hallmark_gene_table <- function(de_df, hallmark_ids, species = "Homo sapiens",
-                                            keytype = "SYMBOL", alpha = 0.05, lfc_cutoff = 1) {
+                                            keytype = "SYMBOL", alpha = 0.05, lfc_cutoff = 1, p_col = "padj") {
   hallmark_ids <- parse_hallmark_ids(hallmark_ids)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de_df$.hallmark_lookup_key <- normalize_msigdb_gene_ids(de_df$gene_id, keytype)
   de_df <- de_df[!is.na(de_df$.hallmark_lookup_key) & nzchar(de_df$.hallmark_lookup_key), , drop = FALSE]
   if (nrow(de_df) == 0) stop("No usable gene IDs were found for Hallmark matching.")
@@ -3721,9 +3738,9 @@ get_pmn_genes <- function(cyc_db = "AraCyc") {
 
 run_pmn_enrichment <- function(de_df, direction = c("up", "down", "all"), cyc_db = "AraCyc",
                                alpha = 0.05, lfc_cutoff = 1, min_set_size = 3,
-                               p_adjust_method = "BH") {
+                               p_adjust_method = "BH", p_col = "padj") {
   direction <- match.arg(direction)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   universe <- unique(normalize_pmn_gene_ids(de_df$gene_id))
   if (length(universe) < 5) stop("Too few background genes after PMN ID normalization.")
 
@@ -3852,9 +3869,9 @@ load_at_gene_families <- function(path = DEFAULT_AT_GENE_FAMILIES_URL) {
 }
 
 setup_at_gene_family_analysis <- function(de_df, alpha = 0.05, lfc_cutoff = 1,
-                                          family_file = DEFAULT_AT_GENE_FAMILIES_URL) {
+                                          family_file = DEFAULT_AT_GENE_FAMILIES_URL, p_col = "padj") {
   fam <- load_at_gene_families(family_file)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de_df$family_gene_id <- toupper(trimws(as.character(de_df$gene_id)))
   de_df$gene_id <- de_df$family_gene_id
   fam$family_gene_id <- fam$gene_id
@@ -3887,13 +3904,14 @@ compute_at_gene_family <- function(family_name, ctx) {
 
 make_at_gene_family_volcano_plot <- function(family_df, family_name, alpha = 0.05, lfc_cutoff = 1,
                                              color_up = "#B2182B", color_down = "#2166AC", color_ns = "grey70",
-                                             plot_theme = "classic", font_family = "serif") {
+                                             plot_theme = "classic", font_family = "serif", p_col = "padj") {
   if (is.null(family_df) || nrow(family_df) == 0) stop("No genes found for selected family.")
   make_gene_group_volcano_plot(
     family_df,
     family_name,
     alpha = alpha,
     lfc_cutoff = lfc_cutoff,
+    p_col = p_col,
     color_up = color_up,
     color_down = color_down,
     color_ns = color_ns,
@@ -3905,9 +3923,9 @@ make_at_gene_family_volcano_plot <- function(family_df, family_name, alpha = 0.0
 run_at_gene_family_enrichment <- function(de_df, direction = c("up", "down", "all"),
                                           alpha = 0.05, lfc_cutoff = 1,
                                           family_file = DEFAULT_AT_GENE_FAMILIES_URL,
-                                          min_set_size = 3, p_adjust_method = "BH") {
+                                          min_set_size = 3, p_adjust_method = "BH", p_col = "padj") {
   direction <- match.arg(direction)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de_df$family_gene_id <- toupper(trimws(as.character(de_df$gene_id)))
   universe <- unique(de_df$family_gene_id[!is.na(de_df$family_gene_id) & nzchar(de_df$family_gene_id)])
   if (direction == "up") interesting <- de_df$family_gene_id[de_df$DE_class == "up"]
@@ -4136,9 +4154,9 @@ map_gene_ids_to_hgnc <- function(gene_ids, gene_id_type = "ENSEMBL", orgdb = "or
 setup_hgnc_gene_family_analysis <- function(de_df, alpha = 0.05, lfc_cutoff = 1,
                                             gene_id_type = "ENSEMBL", orgdb = "org.Hs.eg.db",
                                             family_url = DEFAULT_HGNC_FAMILY_URL,
-                                            gene_has_family_url = DEFAULT_HGNC_GENE_HAS_FAMILY_URL) {
+                                            gene_has_family_url = DEFAULT_HGNC_GENE_HAS_FAMILY_URL, p_col = "padj") {
   hgnc_fam <- load_hgnc_gene_families(family_url, gene_has_family_url)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de_df$original_gene_id <- as.character(de_df$gene_id)
   id_map <- map_gene_ids_to_hgnc(de_df$gene_id, gene_id_type = gene_id_type, orgdb = orgdb)
   de_df$join_row <- seq_len(nrow(de_df))
@@ -4173,16 +4191,16 @@ gene_family_backend_for_tax <- function(tax_id) {
 }
 
 setup_gene_family_analysis <- function(de_df, tax_id = 3702, alpha = 0.05, lfc_cutoff = 1,
-                                       gene_id_type = "TAIR", orgdb = "org.At.tair.db") {
+                                       gene_id_type = "TAIR", orgdb = "org.At.tair.db", p_col = "padj") {
   backend <- gene_family_backend_for_tax(tax_id)
   if (identical(backend, "arabidopsis")) {
-    ctx <- setup_at_gene_family_analysis(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+    ctx <- setup_at_gene_family_analysis(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
     ctx$backend <- backend
     return(ctx)
   }
   if (identical(backend, "human_hgnc")) {
     return(setup_hgnc_gene_family_analysis(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff,
-                                           gene_id_type = gene_id_type, orgdb = orgdb))
+                                           gene_id_type = gene_id_type, orgdb = orgdb, p_col = p_col))
   }
   stop("Gene-family analysis is available only for Arabidopsis thaliana and Homo sapiens.")
 }
@@ -4190,7 +4208,7 @@ setup_gene_family_analysis <- function(de_df, tax_id = 3702, alpha = 0.05, lfc_c
 run_annotation_column_group_enrichment <- function(de_df, group_col, separator = ";  ",
                                                    direction = c("up", "down", "all"),
                                                    alpha = 0.05, lfc_cutoff = 1, min_set_size = 3,
-                                                   p_adjust_method = "BH") {
+                                                   p_adjust_method = "BH", p_col = "padj") {
   direction <- match.arg(direction)
   de_df <- as.data.frame(de_df, check.names = FALSE)
   if (is.null(group_col) || !nzchar(group_col) || !group_col %in% names(de_df)) {
@@ -4201,7 +4219,7 @@ run_annotation_column_group_enrichment <- function(de_df, group_col, separator =
     stop("DE table must include log2FoldChange and padj for group enrichment.")
   }
 
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de_df$.group_gene_id <- clean_gene_id(de_df$gene_id)
   group_text <- as.character(de_df[[group_col]])
   group_text[is.na(group_text)] <- ""
@@ -4265,13 +4283,13 @@ run_annotation_column_group_enrichment <- function(de_df, group_col, separator =
 run_gene_family_enrichment <- function(de_df, tax_id = 3702, direction = c("up", "down", "all"),
                                        alpha = 0.05, lfc_cutoff = 1, min_set_size = 3,
                                        gene_id_type = "TAIR", orgdb = "org.At.tair.db",
-                                       p_adjust_method = "BH", ctx = NULL) {
+                                       p_adjust_method = "BH", ctx = NULL, p_col = "padj") {
   backend <- gene_family_backend_for_tax(tax_id)
   if (identical(backend, "arabidopsis")) {
     if (!is.null(ctx) && identical(ctx$backend %||% "arabidopsis", "arabidopsis")) {
       de_df <- ctx$merged
       de_df$family_gene_id <- toupper(trimws(as.character(de_df$gene_id)))
-      de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+      de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
       direction <- match.arg(direction)
       universe <- unique(de_df$family_gene_id[!is.na(de_df$family_gene_id) & nzchar(de_df$family_gene_id)])
       if (direction == "up") interesting <- de_df$family_gene_id[de_df$DE_class == "up"]
@@ -4283,7 +4301,7 @@ run_gene_family_enrichment <- function(de_df, tax_id = 3702, direction = c("up",
     } else {
       return(run_at_gene_family_enrichment(de_df, direction = direction, alpha = alpha,
                                            lfc_cutoff = lfc_cutoff, min_set_size = min_set_size,
-                                           p_adjust_method = p_adjust_method))
+                                            p_adjust_method = p_adjust_method, p_col = p_col))
     }
     if (length(interesting) < 2) stop("Too few significant genes for gene-family enrichment.")
     rows <- lapply(names(sets), function(family_name) {
@@ -4314,10 +4332,10 @@ run_gene_family_enrichment <- function(de_df, tax_id = 3702, direction = c("up",
   if (identical(backend, "human_hgnc")) {
     if (is.null(ctx) || !identical(ctx$backend, "human_hgnc")) {
       ctx <- setup_hgnc_gene_family_analysis(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff,
-                                             gene_id_type = gene_id_type, orgdb = orgdb)
+                                              gene_id_type = gene_id_type, orgdb = orgdb, p_col = p_col)
     }
     universe <- unique(ctx$merged$hgnc_id[!is.na(ctx$merged$hgnc_id) & nzchar(ctx$merged$hgnc_id)])
-    df <- classify_de(ctx$merged, alpha = alpha, lfc_cutoff = lfc_cutoff)
+    df <- classify_de(ctx$merged, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
     direction <- match.arg(direction)
     if (direction == "up") interesting <- df$hgnc_id[df$DE_class == "up"]
     if (direction == "down") interesting <- df$hgnc_id[df$DE_class == "down"]
@@ -4433,9 +4451,9 @@ go_offspring_enrichment_stats <- function(category_genes, universe_genes, signif
 }
 
 make_go_offspring_summary <- function(de_df, parent_go_ids, alpha = 0.05, lfc_cutoff = 1,
-                                      orgdb = "org.At.tair.db", keytype = "TAIR") {
+                                      orgdb = "org.At.tair.db", keytype = "TAIR", p_col = "padj") {
   de_df <- add_go_bp_column(de_df, orgdb = orgdb, keytype = keytype)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   parent_go_ids <- trimws(unlist(strsplit(parent_go_ids, ",|;|\\s+")))
   parent_go_ids <- unique(toupper(parent_go_ids[parent_go_ids != ""]))
   if (!length(parent_go_ids)) stop("Enter at least one parent GO ID.")
@@ -4493,9 +4511,9 @@ parse_pmn_pathway_codes <- function(pathway_codes) {
 }
 
 make_pmn_pathway_summary <- function(de_df, pathway_codes, cyc_db = "AraCyc",
-                                     alpha = 0.05, lfc_cutoff = 1, pmn_data = NULL) {
+                                     alpha = 0.05, lfc_cutoff = 1, pmn_data = NULL, p_col = "padj") {
   pathway_codes <- parse_pmn_pathway_codes(pathway_codes)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de_df$pmn_gene_id <- normalize_pmn_gene_ids(de_df$gene_id)
   de_df <- de_df[!is.na(de_df$pmn_gene_id) & nzchar(de_df$pmn_gene_id), , drop = FALSE]
   if (nrow(de_df) == 0) stop("No usable gene IDs were found in the loaded DE table for PMN matching.")
@@ -4555,9 +4573,9 @@ make_pmn_pathway_summary <- function(de_df, pathway_codes, cyc_db = "AraCyc",
 }
 
 make_pmn_pathway_gene_table <- function(de_df, pathway_codes, cyc_db = "AraCyc",
-                                        alpha = 0.05, lfc_cutoff = 1, pmn_data = NULL) {
+                                        alpha = 0.05, lfc_cutoff = 1, pmn_data = NULL, p_col = "padj") {
   pathway_codes <- parse_pmn_pathway_codes(pathway_codes)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   de_df$pmn_gene_id <- normalize_pmn_gene_ids(de_df$gene_id)
   de_df <- de_df[!is.na(de_df$pmn_gene_id) & nzchar(de_df$pmn_gene_id), , drop = FALSE]
   if (nrow(de_df) == 0) stop("No usable gene IDs were found in the loaded DE table for PMN matching.")
@@ -4593,10 +4611,10 @@ make_pmn_pathway_gene_table <- function(de_df, pathway_codes, cyc_db = "AraCyc",
 }
 
 make_abiotic_stress_table <- function(de_df, dataset = c("all", "up", "down"), alpha = 0.05, lfc_cutoff = 1,
-                                      orgdb = "org.At.tair.db", keytype = "TAIR") {
+                                      orgdb = "org.At.tair.db", keytype = "TAIR", p_col = "padj") {
   dataset <- match.arg(dataset)
   de_df <- add_go_bp_column(de_df, orgdb = orgdb, keytype = keytype)
-  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff)
+  de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
   bg_total <- unique(de_df$gene_id)
   if (dataset == "all") bg_sig <- unique(de_df$gene_id[de_df$DE_class %in% c("up", "down")])
   if (dataset == "up") bg_sig <- unique(de_df$gene_id[de_df$DE_class == "up"])

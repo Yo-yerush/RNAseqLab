@@ -219,7 +219,7 @@ get_kegg_ec_pathways_cached <- function(kegg_species = "ath", cache_file = NULL)
 run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ", pvalue_cutoff = 0.05,
                                                lfc_cutoff = 0, kegg_species = "ath",
                                                padj_cutoff = pvalue_cutoff, min_pathway_size = 3,
-                                               ec_pathway_map = NULL, pathway_names = NULL) {
+                                               ec_pathway_map = NULL, pathway_names = NULL, p_col = "padj") {
   if (is.null(de_df) || nrow(de_df) == 0) stop("No DE table loaded.")
   if (!"gene_id" %in% names(de_df)) stop("DE table must contain a gene_id column.")
   if (is.null(ec_col) || !nzchar(ec_col) || !ec_col %in% names(de_df)) stop("Select a valid EC-number column.")
@@ -244,13 +244,13 @@ run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ",
   de_df$log2FoldChange <- suppressWarnings(as.numeric(de_df$log2FoldChange))
 
   ec_list <- normalize_kegg_ec_values(de_df[[ec_col]], separator = separator)
-  has_ec <- lengths(ec_list) > 0
-  de_df <- de_df[has_ec & !is.na(de_df$gene_id) & nzchar(de_df$gene_id) &
-                   !is.na(de_df$pValue) & !is.na(de_df$padj) & !is.na(de_df$log2FoldChange), , drop = FALSE]
-  ec_list <- ec_list[has_ec]
+  keep <- lengths(ec_list) > 0 & !is.na(de_df$gene_id) & nzchar(de_df$gene_id) &
+    !is.na(de_df$pValue) & !is.na(gene_p_values(de_df, p_col)) & !is.na(de_df$log2FoldChange)
+  de_df <- de_df[keep, , drop = FALSE]
+  ec_list <- ec_list[keep]
   if (nrow(de_df) == 0 || length(ec_list) == 0) stop("No genes with valid EC numbers were found in the selected column.")
 
-  ord <- order(de_df$pValue, na.last = TRUE)
+  ord <- order(is.na(de_df$padj), de_df$pValue, na.last = TRUE)
   de_df <- de_df[ord, , drop = FALSE]
   ec_list <- ec_list[ord]
   keep_first <- !duplicated(de_df$gene_id)
@@ -278,10 +278,9 @@ run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ",
     stop("No genes could be linked to KEGG pathways through the selected EC column.")
   }
 
-  geneList <- de_df$pValue
-  names(geneList) <- de_df$gene_id
-  padjList <- de_df$padj
-  names(padjList) <- de_df$gene_id
+  test_rows <- !is.na(de_df$padj)
+  geneList <- stats::setNames(de_df$pValue[test_rows], de_df$gene_id[test_rows])
+  gene_p <- stats::setNames(gene_p_values(de_df, p_col), de_df$gene_id)
   lfcList <- de_df$log2FoldChange
   names(lfcList) <- de_df$gene_id
 
@@ -290,7 +289,8 @@ run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ",
 
   res_list <- lapply(sort(unique(gene_pathway$pathway.code)), function(pathway) {
     pathway_rows <- gene_pathway[gene_pathway$pathway.code == pathway, , drop = FALSE]
-    list.genes.in.pathway <- intersect(names(geneList), unique(pathway_rows$gene_id))
+    annotated_ids <- intersect(names(gene_p), pathway_rows$gene_id)
+    list.genes.in.pathway <- intersect(names(geneList), annotated_ids)
     if (length(list.genes.in.pathway) < min_pathway_size) return(NULL)
 
     list.genes.not.in.pathway <- setdiff(names(geneList), list.genes.in.pathway)
@@ -302,9 +302,8 @@ run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ",
       wilcox.test(scores.in.pathway, scores.not.in.pathway, alternative = "less")$p.value
     )
 
-    sig_genes <- list.genes.in.pathway[
-      padjList[list.genes.in.pathway] < padj_cutoff &
-        abs(lfcList[list.genes.in.pathway]) >= lfc_cutoff
+    sig_genes <- annotated_ids[
+      gene_p[annotated_ids] < padj_cutoff & abs(lfcList[annotated_ids]) >= lfc_cutoff
     ]
     if (lfc_cutoff > 0) {
       up_genes <- sum(lfcList[sig_genes] >= lfc_cutoff, na.rm = TRUE)
@@ -321,7 +320,7 @@ run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ",
       Significant = length(sig_genes),
       Upregulated = up_genes,
       Downregulated = down_genes,
-      Annotated = length(list.genes.in.pathway),
+      Annotated = length(annotated_ids),
       Annotated_EC_numbers = length(unique(pathway_rows$EC)),
       stringsAsFactors = FALSE
     )
@@ -338,7 +337,8 @@ run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ",
   outdat$KEGG_overlap_gene_ids <- overlap_genes
   outdat$KEGG_overlap_EC_numbers <- overlap_ec
   outdat$Input_rows <- original_n
-  outdat$padj_cutoff <- padj_cutoff
+  outdat$gene_p_col <- p_col
+  outdat[[if (identical(p_col, "pValue")) "pvalue_cutoff" else "padj_cutoff"]] <- padj_cutoff
   outdat$lfc_cutoff <- lfc_cutoff
   rownames(outdat) <- NULL
   outdat
@@ -348,7 +348,7 @@ run_kegg_enrichment_from_ec_column <- function(de_df, ec_col, separator = ";  ",
 # 2. Run Wilcoxon Enrichment Test
 ########################################################
 run_kegg_enrichment <- function(de_df, pvalue_cutoff = 0.05, lfc_cutoff = 0, kegg_species = "ath",
-                                gene_id_type = NULL, orgdb = NULL, padj_cutoff = pvalue_cutoff) {
+                                gene_id_type = NULL, orgdb = NULL, padj_cutoff = pvalue_cutoff, p_col = "padj") {
   # Requires gene_id, padj/pValue, log2FoldChange
   if (!"pValue" %in% names(de_df)) de_df$pValue <- de_df$padj
   if (!"padj" %in% names(de_df)) de_df$padj <- de_df$pValue
@@ -362,16 +362,13 @@ run_kegg_enrichment <- function(de_df, pvalue_cutoff = 0.05, lfc_cutoff = 0, keg
   de_df <- map_de_ids_for_kegg(de_df, gene_id_type = gene_id_type, orgdb = orgdb)
   mapped_n <- length(unique(as.character(de_df$gene_id)))
   
-  # Remove NAs
-  de_df <- de_df[!is.na(de_df$gene_id) & !is.na(de_df$pValue) & !is.na(de_df$padj) & !is.na(de_df$log2FoldChange), ]
-  
-  # Ensure pValues > 0 for log math if needed, and cap at 0.999 for non-sig
-  geneList <- de_df$pValue
-  names(geneList) <- de_df$gene_id
+  de_df <- de_df[!is.na(de_df$gene_id) & !is.na(de_df$pValue) &
+                   !is.na(gene_p_values(de_df, p_col)) & !is.na(de_df$log2FoldChange), , drop = FALSE]
 
-  # Use the app's padj and |log2FC| thresholds to define DEG counts per pathway.
-  padjList <- de_df$padj
-  names(padjList) <- de_df$gene_id
+  # Keep the Wilcoxon test universe fixed while counting DE genes with the selected metric.
+  test_rows <- !is.na(de_df$padj)
+  geneList <- stats::setNames(de_df$pValue[test_rows], de_df$gene_id[test_rows])
+  gene_p <- stats::setNames(gene_p_values(de_df, p_col), de_df$gene_id)
   
   # Also store log2FC for up/down classification
   lfcList <- de_df$log2FoldChange
@@ -410,9 +407,9 @@ run_kegg_enrichment <- function(de_df, pvalue_cutoff = 0.05, lfc_cutoff = 0, keg
       wilcox.test(scores.in.pathway, scores.not.in.pathway, alternative = "less")$p.value
     )
     
-    sig_genes <- list.genes.in.pathway[
-      padjList[list.genes.in.pathway] < padj_cutoff &
-        abs(lfcList[list.genes.in.pathway]) >= lfc_cutoff
+    annotated_ids <- intersect(names(gene_p), pathway.genes)
+    sig_genes <- annotated_ids[
+      gene_p[annotated_ids] < padj_cutoff & abs(lfcList[annotated_ids]) >= lfc_cutoff
     ]
     if (lfc_cutoff > 0) {
       up_genes <- sum(lfcList[sig_genes] >= lfc_cutoff, na.rm = TRUE)
@@ -429,7 +426,7 @@ run_kegg_enrichment <- function(de_df, pvalue_cutoff = 0.05, lfc_cutoff = 0, keg
       Significant = length(sig_genes),
       Upregulated = up_genes,
       Downregulated = down_genes,
-      Annotated = length(list.genes.in.pathway),
+      Annotated = length(annotated_ids),
       stringsAsFactors = FALSE
     )
   })
@@ -442,7 +439,8 @@ run_kegg_enrichment <- function(de_df, pvalue_cutoff = 0.05, lfc_cutoff = 0, keg
   outdat$Mapped_gene_ids <- mapped_n
   outdat$KEGG_overlap_gene_ids <- overlap_n
   outdat$Input_rows <- original_n
-  outdat$padj_cutoff <- padj_cutoff
+  outdat$gene_p_col <- p_col
+  outdat[[if (identical(p_col, "pValue")) "pvalue_cutoff" else "padj_cutoff"]] <- padj_cutoff
   outdat$lfc_cutoff <- lfc_cutoff
   rownames(outdat) <- NULL
   return(outdat)
@@ -451,7 +449,7 @@ run_kegg_enrichment <- function(de_df, pvalue_cutoff = 0.05, lfc_cutoff = 0, keg
 make_kegg_enrichment_pathway_gene_table <- function(de_df, pathway_code,
                                                      padj_cutoff = 0.05, lfc_cutoff = 0,
                                                      kegg_species = "ath", gene_id_type = NULL,
-                                                     orgdb = NULL, kegg_data = NULL) {
+                                                     orgdb = NULL, kegg_data = NULL, p_col = "padj") {
   if (!"pValue" %in% names(de_df)) de_df$pValue <- de_df$padj
   if (!"padj" %in% names(de_df)) de_df$padj <- de_df$pValue
   if (!all(c("gene_id", "pValue", "padj", "log2FoldChange") %in% names(de_df))) {
@@ -466,7 +464,8 @@ make_kegg_enrichment_pathway_gene_table <- function(de_df, pathway_code,
 
   de_df <- map_de_ids_for_kegg(de_df, gene_id_type = gene_id_type, orgdb = orgdb)
   de_df <- de_df[
-    !is.na(de_df$gene_id) & !is.na(de_df$pValue) & !is.na(de_df$padj) & !is.na(de_df$log2FoldChange),
+    !is.na(de_df$gene_id) & !is.na(de_df$pValue) &
+      !is.na(gene_p_values(de_df, p_col)) & !is.na(de_df$log2FoldChange),
     , drop = FALSE
   ]
 
@@ -480,10 +479,10 @@ make_kegg_enrichment_pathway_gene_table <- function(de_df, pathway_code,
   pathway_ids <- intersect(gene_ids, as.character(pathway_genes))
   if (length(pathway_ids) == 0) return(data.frame())
 
-  padj_by_gene <- stats::setNames(de_df$padj, gene_ids)
+  p_by_gene <- stats::setNames(gene_p_values(de_df, p_col), gene_ids)
   lfc_by_gene <- stats::setNames(de_df$log2FoldChange, gene_ids)
   significant_ids <- pathway_ids[
-    padj_by_gene[pathway_ids] < padj_cutoff &
+    p_by_gene[pathway_ids] < padj_cutoff &
       abs(lfc_by_gene[pathway_ids]) >= lfc_cutoff
   ]
   if (length(significant_ids) == 0) return(data.frame())

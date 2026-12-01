@@ -771,7 +771,7 @@ transcript_isoform_tab_ui <- function() {
             )
           )
         ),
-        div(class = "muted", "DGE uses the current adjusted-p-value and absolute log2FC thresholds. DTU uses the selected gene-level stageR FDR cutoff.")
+        div(class = "muted", "DGE uses the gene p-value and absolute log2FC thresholds. DTU uses the selected gene-level stageR FDR cutoff.")
       )
     )
   )
@@ -915,6 +915,17 @@ ui <- fluidPage(
       body.settings-hidden #main_content { margin-left: 40px; width: calc(100% - 40px); }
 
       body:not(.settings-hidden) #main_content { padding-left: 0; }
+
+      .gene-cutoff-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: 8px;
+        margin-bottom: 4px;
+      }
+      .gene-cutoff-heading > label,
+      #gene_p_metric { margin-bottom: 0; }
+      #gene_p_metric .radio-inline { font-size: 0.9em; }
 
 
       /* Keep MAIN navigation tabs in the same position when sidebar collapses */
@@ -1164,7 +1175,15 @@ ui <- fluidPage(
       ),
 
       h4("Thresholds"),
-      numericInput("alpha", "padj cutoff", value = 0.05, min = 0, max = 1, step = 0.01),
+      div(
+        class = "gene-cutoff-heading",
+        tags$label(class = "control-label", `for` = "alpha", "Gene cutoff"),
+        radioButtons("gene_p_metric", label = NULL,
+                     choices = c("Adjusted (padj)" = "padj", "Raw (pValue)" = "pValue"),
+                     selected = "padj", inline = TRUE, width = "auto")
+      ),
+      numericInput("alpha", NULL, value = 0.05, min = 0, max = 1, step = 0.01),
+      uiOutput("gene_p_metric_note"),
       numericInput("lfc_cutoff", "|log2FC| cutoff", value = 1, min = 0, step = 0.25),
       conditionalPanel("input.tabs == 'GO'",
         tags$hr(),
@@ -1483,7 +1502,7 @@ ui <- fluidPage(
                     tags$hr(),
                     sliderInput("heatmap_plot_width", "Width (px)", min = 200, max = 1200, value = 650, step = 50),
                     sliderInput("heatmap_plot_height", "Height (px)", min = 100, max = 1200, value = 650, step = 50),
-                    div(class = "muted", "Significant genes use the current padj and |log2FC| thresholds. Z-scores are calculated row-wise from VST expression.")
+                    div(class = "muted", "Significant genes use the current gene p-value and |log2FC| thresholds. Z-scores are calculated row-wise from VST expression.")
                   )
                 )
               )
@@ -1599,7 +1618,7 @@ ui <- fluidPage(
                 fluidRow(
                   column(7, uiOutput("go_gene_codes_ui")),
                   column(2, br(), actionButton("run_go_gene_lookup", "Find genes", class = "btn-primary", style = "width:100%;")),
-                  column(3, div(class = "muted", style = "margin-top: 8px;", "Type any valid GO ID. Enrichment results are suggestions only; lookup uses the selected annotation source and current padj/log2FC thresholds."))
+                  column(3, div(class = "muted", style = "margin-top: 8px;", "Type any valid GO ID. Enrichment results are suggestions only; lookup uses the selected annotation source and current gene p-value and log2FC thresholds."))
                 )
               ),
               fluidRow(
@@ -1813,7 +1832,7 @@ ui <- fluidPage(
                 fluidRow(
                   column(7, uiOutput("pmn_pathway_codes_ui")),
                   column(2, br(), actionButton("run_pmn_pathway_lookup", "Find genes", class = "btn-primary", style = "width:100%;")),
-                  column(3, div(class = "muted", style = "margin-top: 8px;", "Uses the selected PMN Cyc DB above and current padj/log2FC thresholds."))
+                  column(3, div(class = "muted", style = "margin-top: 8px;", "Uses the selected PMN Cyc DB above and current gene p-value and log2FC thresholds."))
                 )
               ),
               fluidRow(
@@ -1863,7 +1882,7 @@ ui <- fluidPage(
                 fluidRow(
                   column(7, uiOutput("hallmark_gene_codes_ui")),
                   column(2, br(), actionButton("run_hallmark_gene_lookup", "Find genes", class = "btn-primary", style = "width:100%;")),
-                  column(3, div(class = "muted", style = "margin-top: 8px;", "Uses the selected MSigDB species, Gene ID type, and current padj/log2FC thresholds."))
+                  column(3, div(class = "muted", style = "margin-top: 8px;", "Uses the selected MSigDB species, Gene ID type, and current gene p-value and log2FC thresholds."))
                 )
               ),
               fluidRow(
@@ -1905,7 +1924,7 @@ ui <- fluidPage(
                   column(1, numericInput("te_overlap_top_n", "Top families", value = 10, min = 3, max = 100, step = 5)),
                   column(3, br(), actionButton("run_te_overlap", "Find overlapped TEs", class = "btn-primary", style = "width:100%;"))
                 ),
-                div(class = "muted", "Uses current padj and |log2FC| thresholds, TAIR10 gene ranges, and TAIR10 TE ranges. Upstream/downstream are strand-aware."),
+                div(class = "muted", "Uses current gene p-value and |log2FC| thresholds, TAIR10 gene ranges, and TAIR10 TE ranges. Upstream/downstream are strand-aware."),
                 tags$hr(),
                 fluidRow(
                   column(2, checkboxInput("te_overlap_include_tegs", "Include TEGs", value = TRUE)),
@@ -2279,7 +2298,7 @@ ui <- fluidPage(
                 tags$li(strong("KEGG analysis: "), "Downloads/caches KEGG pathways by KEGG organism code. If needed, the app maps the selected Gene ID type to KEGG-compatible Entrez IDs through the selected OrgDb. Pathview uses the same mapping to color pathway genes by log2FC."),
                 tags$li(
                   strong("Gene Set Enrichment (GSEA): "),
-                  "Runs preranked ", code("fgseaMultilevel"), " over all tested genes, so the input must not be restricted to significant genes. Choose GO Biological Process, KEGG, Hallmark, PMN, an uploaded GMT file, or TAIR10 transposable-element genes grouped by TE superfamily when Arabidopsis (tax ID 3702) is selected. GO, KEGG, Hallmark, and PMN organism/database settings mirror their corresponding tabs. Rank by the DESeq2 statistic when available (recommended), signed ", code("-log10(pValue)"), ", or ", code("log2FoldChange"), ". Minimum and maximum set sizes control which gene sets are tested. Results include NES and FDR, an NES dotplot, enrichment curve, leading-edge genes, and a pathway-gene table. The Pathway genes volcano shows only genes in the selected pathway, without an all-gene background, and classifies them using the current adjusted-p-value and log2FC thresholds."
+                  "Runs preranked ", code("fgseaMultilevel"), " over all tested genes, so the input must not be restricted to significant genes. Choose GO Biological Process, KEGG, Hallmark, PMN, an uploaded GMT file, or TAIR10 transposable-element genes grouped by TE superfamily when Arabidopsis (tax ID 3702) is selected. GO, KEGG, Hallmark, and PMN organism/database settings mirror their corresponding tabs. Rank by the DESeq2 statistic when available (recommended), signed ", code("-log10(pValue)"), ", or ", code("log2FoldChange"), ". Minimum and maximum set sizes control which gene sets are tested. Results include NES and FDR, an NES dotplot, enrichment curve, leading-edge genes, and a pathway-gene table. The Pathway genes volcano shows only genes in the selected pathway, without an all-gene background, and classifies them using the current gene p-value and log2FC thresholds."
                 ),
                 tags$li(strong("Transcript / Isoform Analysis: "), "A permanent main tab immediately before Run All. Its title uses the normal theme color for RSEM transcript/isoform mode, Salmon, or Kallisto and is light gray for inputs without transcript-level data. Transcript input QC is shown under the main Quality Control (QC) tab. After a successful transcript-level DESeq2 import with a valid tx2gene mapping, the retained transcript matrix is tested separately with DRIMSeq and stageR while the existing gene-level DGE analysis remains available. The default minimum transcript usage is 0.05 and remains adjustable. Low-count or low-usage transcripts are filtered before formal modeling, and genes with fewer than two remaining testable isoforms are excluded because DTU correction requires multiple transcripts per gene. The Gene viewer is independent of this filter: every mapped/quantified transcript remains searchable and visible, including single-transcript genes, with unavailable DTU statistics shown as NA and a status explaining whether DTU was applicable, excluded after filtering, or formally tested. Formal result tables remain tested-only and appear after the synchronous run completes. The viewer includes within-gene usage by replicate, mean usage changes, total gene expression, and a full transcript-usage table. One palette selector keeps transcript colors consistent across both usage plots, while the gene-expression boxplot has controls for dimensions, treatment/control colors, points, jitter, and box width. The DGE vs DTU sub-tab also provides a right-side color-set selector. At least two biological replicates per condition are required; three or more are strongly preferred."),
                 tags$li(strong("PMN analysis: "), "Runs Plant Metabolic Network pathway enrichment for plant Cyc databases such as AraCyc, OryzaCyc, CornCyc, and TomatoCyc. The app auto-selects a PMN database when the selected organism is mapped; otherwise select or type a Cyc database manually."),
@@ -3094,6 +3113,17 @@ server <- function(input, output, session) {
     apply_annotation_to_base(rv$de_base, reset_results = reset_results)
   }
 
+  gene_p_col <- reactive({
+    if (identical(input$gene_p_metric, "pValue") &&
+        !isFALSE(attr(rv$de_base, "has_raw_p_values"))) "pValue" else "padj"
+  })
+
+  output$gene_p_metric_note <- renderUI({
+    if (identical(input$gene_p_metric, "pValue") && identical(gene_p_col(), "padj")) {
+      div(class = "muted", "This file has no raw p-values. Using adjusted p-values.")
+    }
+  })
+
   go_annotation_source <- function() input$go_annotation_source %||% "orgdb"
   go_uses_custom_mapping <- function() identical(go_annotation_source(), "custom")
   active_custom_go_map <- function() {
@@ -3105,7 +3135,7 @@ server <- function(input, output, session) {
   }
 
   go_cache_key <- function(direction) {
-    paste(direction, input$ontology, input$alpha, input$lfc_cutoff,
+    paste(direction, input$ontology, input$alpha, input$lfc_cutoff, gene_p_col(),
           input$go_algorithm, input$go_statistic, go_annotation_source(),
           input$go_orgdb, input$go_keytype, rv$custom_go_signature %||% "none", sep = "|")
   }
@@ -3121,7 +3151,7 @@ server <- function(input, output, session) {
     if (!is.null(cached)) return(cached)
     # Always compute all terms (p_cutoff = 1); filtering happens at display time
     g <- run_topgo_enrichment(rv$de, direction = direction, ontology = input$ontology,
-                              alpha = input$alpha, lfc_cutoff = input$lfc_cutoff,
+                              alpha = input$alpha, lfc_cutoff = input$lfc_cutoff, p_col = gene_p_col(),
                               p_cutoff = 1, algorithm = input$go_algorithm,
                               statistic = input$go_statistic,
                               orgdb = input$go_orgdb %||% "org.At.tair.db",
@@ -4249,6 +4279,7 @@ server <- function(input, output, session) {
           fdr_cutoff = input$dtu_fdr %||% 0.05,
           min_delta_usage = input$dtu_min_delta %||% 0.1,
           dge_alpha = input$alpha %||% 0.05,
+          dge_p_col = gene_p_col(),
           dge_lfc_cutoff = input$lfc_cutoff %||% 1
         )
         incProgress(0.90, detail = "Preparing transcript-usage results")
@@ -4483,7 +4514,7 @@ server <- function(input, output, session) {
   output$data_summary_box <- renderUI({
     df <- rv$de
     if (is.null(df)) return(NULL)
-    dfc <- classify_de(df, input$alpha, input$lfc_cutoff)
+    dfc <- classify_de(df, input$alpha, input$lfc_cutoff, p_col = gene_p_col())
     contrast_line <- NULL
     # if (!is.null(input$treatment) && nzchar(input$treatment %||% "") &&
     #     !is.null(input$control) && nzchar(input$control %||% "")) {
@@ -4524,7 +4555,7 @@ server <- function(input, output, session) {
     default_comparisons <- head(default_comparisons, 4)
     tagList(
       h4("Shared significant genes across all comparisons vs control"),
-      div(class = "muted", "Uses the current padj and |log2FC| thresholds. The selected comparison below remains the treatment/control chosen in the left panel."),
+      div(class = "muted", "Uses the current gene p-value and |log2FC| thresholds. The selected comparison below remains the treatment/control chosen in the left panel."),
       uiOutput("venn_selection_note"),
       fluidRow(
         column(8, plotOutput("all_comparison_venn_plot", width = "auto", height = "auto")),
@@ -4652,6 +4683,7 @@ server <- function(input, output, session) {
     sig_sets <- deseq_comparison_significant_sets(
       rv$deseq_all_comparisons,
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       direction_filters = current_venn_direction_filters()
     )
@@ -4663,8 +4695,8 @@ server <- function(input, output, session) {
 
     for (comparison in selected) {
       tbl <- rv$deseq_all_comparisons$tables[[comparison]]
-      tbl <- classify_de(tbl, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff)
-      keep_cols <- intersect(c("gene_id", "log2FoldChange", "padj", "DE_class"), names(tbl))
+      tbl <- classify_de(tbl, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff, p_col = gene_p_col())
+      keep_cols <- intersect(unique(c("gene_id", "log2FoldChange", "padj", gene_p_col(), "DE_class")), names(tbl))
       tbl <- tbl[tbl$gene_id %in% shared, keep_cols, drop = FALSE]
       names(tbl)[names(tbl) != "gene_id"] <- paste0(comparison, "_", names(tbl)[names(tbl) != "gene_id"])
       out <- merge(out, tbl, by = "gene_id", all.x = TRUE, sort = FALSE)
@@ -4683,7 +4715,7 @@ server <- function(input, output, session) {
     showModal(modalDialog(
       title = title,
       div(class = "muted",
-        "Genes shown pass the selected direction filter in all selected Venn comparisons using the current padj and |log2FC| thresholds."
+        "Genes shown pass the selected direction filter in all selected Venn comparisons using the current gene p-value and |log2FC| thresholds."
       ),
       br(),
       DTOutput("venn_intersection_table"),
@@ -4703,6 +4735,7 @@ server <- function(input, output, session) {
     sig_sets <- deseq_comparison_significant_sets(
       rv$deseq_all_comparisons,
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       direction_filters = current_venn_direction_filters()
     )
@@ -5372,6 +5405,7 @@ server <- function(input, output, session) {
   volcano_reactive <- reactive({
     req(rv$de)
     make_volcano_plot(rv$de, input$alpha, input$lfc_cutoff, "Volcano plot",
+                      p_col = gene_p_col(),
                       point_size = input$plot_point_size, point_alpha = input$plot_alpha,
                       color_up = input$color_up %||% "#B2182B", color_down = input$color_down %||% "#2166AC", color_ns = input$color_ns %||% "#B3B3B3",
                       plot_theme = input$plot_theme %||% "classic", font_family = input$plot_font_family %||% "serif")
@@ -5381,6 +5415,7 @@ server <- function(input, output, session) {
   ma_reactive <- reactive({
     req(rv$de)
     make_ma_plot(rv$de, input$alpha, input$lfc_cutoff, "MA plot",
+                 p_col = gene_p_col(),
                  point_size = input$plot_point_size, point_alpha = input$plot_alpha,
                  color_up = input$color_up %||% "#B2182B", color_down = input$color_down %||% "#2166AC", color_ns = input$color_ns %||% "#B3B3B3",
                  plot_theme = input$plot_theme %||% "classic", font_family = input$plot_font_family %||% "serif")
@@ -5402,7 +5437,7 @@ server <- function(input, output, session) {
       gene_mode = input$heatmap_gene_mode %||% "variable",
       transform = input$heatmap_transform %||% "zscore",
       top_n = input$heatmap_top_n %||% 50,
-      alpha = input$alpha, lfc_cutoff = input$lfc_cutoff
+      alpha = input$alpha, lfc_cutoff = input$lfc_cutoff, p_col = gene_p_col()
     )
   })
 
@@ -5729,6 +5764,7 @@ server <- function(input, output, session) {
           orgdb = input$go_orgdb %||% "org.At.tair.db",
           keytype = input$go_keytype %||% "TAIR",
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           custom_go_map = active_custom_go_map()
         )
@@ -5784,6 +5820,7 @@ server <- function(input, output, session) {
       plot_df,
       paste0("GO genes: ", go_label),
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       color_up = input$color_up %||% "#B2182B",
       color_down = input$color_down %||% "#2166AC",
@@ -5827,6 +5864,7 @@ server <- function(input, output, session) {
           species = input$msigdb_species %||% rv$selected_organism_label,
           keytype = input$go_keytype %||% "SYMBOL",
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           min_set_size = input$msigdb_min_set_size %||% 5
         )
@@ -5926,6 +5964,7 @@ server <- function(input, output, session) {
           species = input$msigdb_species %||% rv$selected_organism_label,
           keytype = input$go_keytype %||% "SYMBOL",
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff
         )
         rv$hallmark_genes <- genes
@@ -5980,6 +6019,7 @@ server <- function(input, output, session) {
       plot_df,
       paste0("Hallmark genes: ", hallmark_label),
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       color_up = input$color_up %||% "#B2182B",
       color_down = input$color_down %||% "#2166AC",
@@ -6024,6 +6064,7 @@ server <- function(input, output, session) {
           direction = input$pmn_direction %||% "up",
           cyc_db = input$pmn_cyc_db,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           min_set_size = input$pmn_min_set_size %||% 3
         )
@@ -6124,6 +6165,7 @@ server <- function(input, output, session) {
           pathway_codes = input$pmn_pathway_codes,
           cyc_db = input$pmn_cyc_db,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           pmn_data = pmn_data
         )
@@ -6132,6 +6174,7 @@ server <- function(input, output, session) {
           pathway_codes = input$pmn_pathway_codes,
           cyc_db = input$pmn_cyc_db,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           pmn_data = pmn_data
         )
@@ -6176,6 +6219,7 @@ server <- function(input, output, session) {
       plot_df,
       paste0("PMN pathway genes: ", pathway_label),
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       color_up = input$color_up %||% "#B2182B",
       color_down = input$color_down %||% "#2166AC",
@@ -6203,6 +6247,7 @@ server <- function(input, output, session) {
     tryCatch({
       rv$offspring <- make_go_offspring_summary(
         rv$de, input$parent_go_ids, input$alpha, input$lfc_cutoff,
+         p_col = gene_p_col(),
         orgdb = input$go_orgdb %||% "org.At.tair.db",
         keytype = input$go_keytype %||% "TAIR"
       )
@@ -6222,7 +6267,7 @@ server <- function(input, output, session) {
     append_log("Running abiotic stress enrichment for", input$stress_dataset, "genes", level = "STEP")
     tryCatch({
       rv$stress <- make_abiotic_stress_table(
-        rv$de, dataset = input$stress_dataset, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff,
+        rv$de, dataset = input$stress_dataset, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff, p_col = gene_p_col(),
         orgdb = input$go_orgdb %||% "org.At.tair.db",
         keytype = input$go_keytype %||% "TAIR"
       )
@@ -6539,6 +6584,7 @@ server <- function(input, output, session) {
           flank_bp = input$te_overlap_flank_bp %||% 2000,
           direction = input$te_overlap_direction %||% "all",
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           include_tegs = isTRUE(input$te_overlap_include_tegs)
         )
@@ -6677,6 +6723,7 @@ server <- function(input, output, session) {
       plot_df,
       paste0("Overlapped TEs - ", input$te_overlap_region %||% "region"),
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       color_up = input$color_up %||% "#B2182B",
       color_down = input$color_down %||% "#2166AC",
@@ -6812,7 +6859,7 @@ server <- function(input, output, session) {
     add_param("Organism / IDs", "GO OrgDb", input$go_orgdb %||% "")
     add_param("Organism / IDs", "Annotation source", rv$annotation_label %||% "")
 
-    add_param("Thresholds", "Adjusted p-value cutoff", input$alpha %||% 0.05)
+    add_param("Thresholds", paste(gene_p_value_label(gene_p_col()), "cutoff"), input$alpha %||% 0.05)
     add_param("Thresholds", "Absolute log2FC cutoff", input$lfc_cutoff %||% 1)
 
     add_param("GO", "Gene set", input$go_direction %||% "up")
@@ -7312,6 +7359,7 @@ server <- function(input, output, session) {
           rv$de,
           dataset = direction,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           orgdb = input$go_orgdb %||% "org.At.tair.db",
           keytype = input$go_keytype %||% "TAIR"
@@ -7338,6 +7386,7 @@ server <- function(input, output, session) {
           species = input$msigdb_species %||% rv$selected_organism_label,
           keytype = input$go_keytype %||% "SYMBOL",
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           min_set_size = input$msigdb_min_set_size %||% 5
         )
@@ -7370,6 +7419,7 @@ server <- function(input, output, session) {
           direction = direction,
           cyc_db = input$pmn_cyc_db,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           min_set_size = input$pmn_min_set_size %||% 3
         )
@@ -7402,6 +7452,7 @@ server <- function(input, output, session) {
             rv$de,
             tax_id = rv$selected_tax_id,
             alpha = input$alpha,
+            p_col = gene_p_col(),
             lfc_cutoff = input$lfc_cutoff,
             gene_id_type = input$go_keytype %||% "TAIR",
             orgdb = input$go_orgdb %||% "org.At.tair.db"
@@ -7412,6 +7463,7 @@ server <- function(input, output, session) {
           tax_id = rv$selected_tax_id,
           direction = direction,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           min_set_size = input$gene_family_min_size %||% 3,
           gene_id_type = input$go_keytype %||% "TAIR",
@@ -7445,6 +7497,7 @@ server <- function(input, output, session) {
           flank_bp = input$te_overlap_flank_bp %||% 2000,
           direction = direction,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           include_tegs = isTRUE(input$te_overlap_include_tegs)
         )
@@ -7512,6 +7565,7 @@ server <- function(input, output, session) {
           fdr_cutoff = input$dtu_fdr %||% 0.05,
           min_delta_usage = input$dtu_min_delta %||% 0.1,
           dge_alpha = input$alpha %||% 0.05,
+          dge_p_col = gene_p_col(),
           dge_lfc_cutoff = input$lfc_cutoff %||% 1
         )
         files <- c(
@@ -7603,6 +7657,7 @@ server <- function(input, output, session) {
         )
         curve <- make_gsea_enrichment_plot(rv$gsea, top_pathway, input$plot_theme %||% "classic", input$plot_font_family %||% "serif")
         volcano <- make_gsea_pathway_volcano(rv$gsea, top_pathway, input$alpha, input$lfc_cutoff,
+          p_col = gene_p_col(),
           input$color_up %||% "#B2182B", input$color_down %||% "#2166AC", input$color_ns %||% "#B3B3B3",
           input$plot_point_size, input$plot_alpha, input$plot_theme %||% "classic", input$plot_font_family %||% "serif")
         c(files,
@@ -7617,6 +7672,7 @@ server <- function(input, output, session) {
           input$parent_go_ids,
           input$alpha,
           input$lfc_cutoff,
+          p_col = gene_p_col(),
           orgdb = input$go_orgdb %||% "org.At.tair.db",
           keytype = input$go_keytype %||% "TAIR"
         )
@@ -7677,6 +7733,7 @@ server <- function(input, output, session) {
               direction = "all",
               cyc_db = input$pmn_cyc_db,
               alpha = input$alpha,
+              p_col = gene_p_col(),
               lfc_cutoff = input$lfc_cutoff,
               min_set_size = input$pmn_min_set_size %||% 3
             )
@@ -7688,6 +7745,7 @@ server <- function(input, output, session) {
           pathway_codes = pathway_codes,
           cyc_db = input$pmn_cyc_db,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff
         )
         rv$pmn_pathway_genes <- make_pmn_pathway_gene_table(
@@ -7695,6 +7753,7 @@ server <- function(input, output, session) {
           pathway_codes = pathway_codes,
           cyc_db = input$pmn_cyc_db,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff
         )
         files <- c(
@@ -7780,7 +7839,8 @@ server <- function(input, output, session) {
             "Tax ID" = rv$selected_tax_id %||% "",
             "Gene ID type" = input$go_keytype %||% "",
             "OrgDb" = input$go_orgdb %||% "",
-            "Adjusted p-value cutoff" = input$alpha %||% "",
+            "Gene significance metric" = gene_p_value_label(gene_p_col()),
+            "Gene p-value cutoff" = input$alpha %||% "",
             "Absolute log2FC cutoff" = input$lfc_cutoff %||% "",
             "Run All direction mode" = input$run_all_direction_mode %||% "",
             "Run All image format" = input$run_all_image_format %||% "",
@@ -8047,7 +8107,7 @@ server <- function(input, output, session) {
     withProgress(message = "Loading reference data from GitHub + GO terms...", value = 0.1, {
       tryCatch({
         incProgress(0.8, detail = "Downloading gene-set lists and GO offspring terms")
-        ctx <- setup_gene_groups(rv$de, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff)
+        ctx <- setup_gene_groups(rv$de, alpha = input$alpha, lfc_cutoff = input$lfc_cutoff, p_col = gene_p_col())
         rv$gg_context   <- ctx
         rv$gg_cache     <- list()   # clear per-group cache when re-built
         updateSelectInput(session, "gene_group_select",
@@ -8101,6 +8161,7 @@ server <- function(input, output, session) {
       cached$data,
       input$gene_group_select,
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       color_up = input$color_up %||% "#B2182B",
       color_down = input$color_down %||% "#2166AC",
@@ -8126,7 +8187,7 @@ server <- function(input, output, session) {
     req(rv$gg_cache, input$gene_group_select)
     d <- rv$gg_cache[[input$gene_group_select]]$data
     req(!is.null(d) && nrow(d) > 0)
-    keep_cols <- c("gene_id", "Symbol", "log2FoldChange", "padj")
+    keep_cols <- unique(c("gene_id", "Symbol", "log2FoldChange", "padj", gene_p_col()))
     d <- d[, intersect(keep_cols, names(d)), drop = FALSE]
     button_data <- add_gene_count_buttons(d)
     datatable(button_data$data, rownames = FALSE, filter = "top", escape = !button_data$has_buttons,
@@ -8252,6 +8313,7 @@ server <- function(input, output, session) {
           rv$de,
           tax_id = rv$selected_tax_id,
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           gene_id_type = input$go_keytype %||% "TAIR",
           orgdb = input$go_orgdb %||% "org.At.tair.db"
@@ -8291,7 +8353,9 @@ server <- function(input, output, session) {
 
   gene_family_data_reactive <- reactive({
     req(rv$gene_family_context, input$gene_family_select)
-    compute_at_gene_family(input$gene_family_select, rv$gene_family_context)
+    d <- compute_at_gene_family(input$gene_family_select, rv$gene_family_context)
+    if (is.null(d)) return(NULL)
+    classify_de(d, input$alpha, input$lfc_cutoff, p_col = gene_p_col())
   })
 
   gene_family_plot_reactive <- reactive({
@@ -8301,6 +8365,7 @@ server <- function(input, output, session) {
       d,
       family_title,
       alpha = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       color_up = input$color_up %||% "#B2182B",
       color_down = input$color_down %||% "#2166AC",
@@ -8371,6 +8436,7 @@ server <- function(input, output, session) {
             separator = input$gene_family_column_separator %||% ";  ",
             direction = input$gene_family_enrichment_direction %||% "up",
             alpha = input$alpha,
+            p_col = gene_p_col(),
             lfc_cutoff = input$lfc_cutoff,
             min_set_size = input$gene_family_min_size %||% 3
           )
@@ -8386,6 +8452,7 @@ server <- function(input, output, session) {
             rv$de,
             tax_id = rv$selected_tax_id,
             alpha = input$alpha,
+            p_col = gene_p_col(),
             lfc_cutoff = input$lfc_cutoff,
             gene_id_type = input$go_keytype %||% "TAIR",
             orgdb = input$go_orgdb %||% "org.At.tair.db"
@@ -8396,6 +8463,7 @@ server <- function(input, output, session) {
           tax_id = rv$selected_tax_id,
           direction = input$gene_family_enrichment_direction %||% "up",
           alpha = input$alpha,
+          p_col = gene_p_col(),
           lfc_cutoff = input$lfc_cutoff,
           min_set_size = input$gene_family_min_size %||% 3,
           gene_id_type = input$go_keytype %||% "TAIR",
@@ -8579,6 +8647,7 @@ server <- function(input, output, session) {
   gsea_pathway_volcano_reactive <- reactive({
     req(rv$gsea, input$gsea_pathway)
     make_gsea_pathway_volcano(rv$gsea, input$gsea_pathway, input$alpha, input$lfc_cutoff,
+      p_col = gene_p_col(),
       color_up = input$color_up %||% "#B2182B", color_down = input$color_down %||% "#2166AC", color_ns = input$color_ns %||% "#B3B3B3",
       point_size = input$plot_point_size, point_alpha = input$plot_alpha,
       plot_theme = input$plot_theme %||% "classic", font_family = input$plot_font_family %||% "serif")
@@ -8651,7 +8720,7 @@ server <- function(input, output, session) {
     if (kegg_enrichment_uses_ec()) {
       div(class = "muted", "EC mode maps parsed EC numbers to KEGG pathways and runs enrichment over genes with EC annotations. Pathview still uses KEGG gene IDs only.")
     } else {
-      div(class = "muted", "Uses the organism selected in the Organism annotations tab and the current padj/log2FC thresholds. The KEGG code is auto-filled when available.")
+      div(class = "muted", "Uses the organism selected in the Organism annotations tab and the current gene p-value and log2FC thresholds. The KEGG code is auto-filled when available.")
     }
   })
 
@@ -8684,6 +8753,7 @@ server <- function(input, output, session) {
     run_kegg_enrichment(
       rv$de,
       padj_cutoff = input$alpha,
+      p_col = gene_p_col(),
       lfc_cutoff = input$lfc_cutoff,
       kegg_species = input$kegg_species %||% "ath",
       gene_id_type = input$go_keytype %||% NULL,
@@ -8699,6 +8769,7 @@ server <- function(input, output, session) {
         ec_col = input$kegg_ec_column,
         separator = input$kegg_ec_separator %||% ";  ",
         padj_cutoff = input$alpha,
+        p_col = gene_p_col(),
         lfc_cutoff = input$lfc_cutoff,
         kegg_species = input$kegg_species %||% "ath"
       )
@@ -8757,12 +8828,15 @@ server <- function(input, output, session) {
       return(invisible(NULL))
     }
 
+    p_col <- pathway_row$gene_p_col[1] %||% "padj"
+    cutoff_col <- if (identical(p_col, "pValue")) "pvalue_cutoff" else "padj_cutoff"
     genes <- tryCatch(
       make_kegg_enrichment_pathway_gene_table(
         rv$de,
         pathway_code = pathway_code,
-        padj_cutoff = pathway_row$padj_cutoff[1] %||% input$alpha,
+        padj_cutoff = pathway_row[[cutoff_col]][1] %||% input$alpha,
         lfc_cutoff = pathway_row$lfc_cutoff[1] %||% input$lfc_cutoff,
+        p_col = p_col,
         kegg_species = input$kegg_species %||% "ath",
         gene_id_type = input$go_keytype %||% NULL,
         orgdb = input$go_orgdb %||% NULL
@@ -8906,10 +8980,8 @@ server <- function(input, output, session) {
       tryCatch({
         rv$pathview_table <- NULL
         # Filter for significant genes only so non-sig genes remain uncolored
-        sig_df <- rv$de[
-          !is.na(rv$de$padj) & !is.na(rv$de$log2FoldChange) &
-            rv$de$padj < input$alpha & abs(rv$de$log2FoldChange) >= input$lfc_cutoff,
-        ]
+        classified <- classify_de(rv$de, input$alpha, input$lfc_cutoff, p_col = gene_p_col())
+        sig_df <- classified[classified$DE_class %in% c("up", "down"), , drop = FALSE]
         sig_df <- map_de_ids_for_kegg(
           sig_df,
           gene_id_type = input$go_keytype %||% NULL,

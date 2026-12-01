@@ -83,7 +83,8 @@ setup_gene_groups <- function(
     de_df,
     alpha        = 0.05,
     lfc_cutoff   = 1,
-    datasets_dir = "https://raw.githubusercontent.com/Yo-yerush/RA_lab_db/refs/heads/main/Arabidopsis/Groups_genes_list"
+    datasets_dir = "https://raw.githubusercontent.com/Yo-yerush/RA_lab_db/refs/heads/main/Arabidopsis/Groups_genes_list",
+    p_col        = "padj"
 ) {
   read_tab <- function(fname) {
     tryCatch(
@@ -143,6 +144,7 @@ setup_gene_groups <- function(
     de_df                  = de_df,
     alpha                  = alpha,
     lfc_cutoff             = lfc_cutoff,
+    p_col                  = p_col,
     rddm                   = rddm,
     HLM                    = HLM,
     RF                     = RF,
@@ -175,38 +177,14 @@ setup_gene_groups <- function(
 
 make_gene_group_volcano_plot <- function(group_df, group_name, alpha = 0.05, lfc_cutoff = 1,
                                          color_up = "#B2182B", color_down = "#2166AC", color_ns = "grey70",
-                                         plot_theme = "classic", font_family = "serif") {
-  plot_df <- group_df[!is.na(group_df$log2FoldChange) & !is.na(group_df$padj), , drop = FALSE]
-
-  sig_up   <- !is.na(plot_df$padj) & plot_df$padj < alpha & plot_df$log2FoldChange >= lfc_cutoff
-  sig_down <- !is.na(plot_df$padj) & plot_df$padj < alpha & plot_df$log2FoldChange <= -lfc_cutoff
-  plot_df$DE_class <- "not_significant"
-  plot_df$DE_class[sig_up]   <- "up"
-  plot_df$DE_class[sig_down] <- "down"
-
-  plot_df$neg_log10_padj <- -log10(pmax(plot_df$padj, .Machine$double.xmin))
-
-  ggplot2::ggplot(
-    plot_df,
-    ggplot2::aes(x = log2FoldChange, y = neg_log10_padj, color = DE_class)
-  ) +
-    ggplot2::geom_point(alpha = 0.8, size = 1.4) +
-    ggplot2::scale_color_manual(values = c(
-      up              = color_up,
-      down            = color_down,
-      not_significant = color_ns
-    )) +
-    ggplot2::geom_vline(xintercept = c(-lfc_cutoff, lfc_cutoff),
-                        linetype = "dashed", linewidth = 0.3) +
-    ggplot2::geom_hline(yintercept = -log10(alpha),
-                        linetype = "dashed", linewidth = 0.3) +
-    plot_theme_choice(plot_theme, base_size = 12, font_family = font_family) +
-    ggplot2::labs(
-      x     = "log2 fold change",
-      y     = "-log10 adjusted p-value",
-      title = gsub("_", " ", group_name),
-      color = "Class"
-    )
+                                         plot_theme = "classic", font_family = "serif", p_col = "padj") {
+  p <- gene_p_values(group_df, p_col)
+  plot_df <- group_df[!is.na(group_df$log2FoldChange) & !is.na(p), , drop = FALSE]
+  make_volcano_plot(
+    plot_df, alpha, lfc_cutoff, title = gsub("_", " ", group_name),
+    point_size = 1.4, point_alpha = 0.8, color_up = color_up, color_down = color_down,
+    color_ns = color_ns, plot_theme = plot_theme, font_family = font_family, p_col = p_col
+  )
 }
 
 compute_single_group <- function(group_name, ctx, color_up = "#B2182B", color_down = "#2166AC", color_ns = "grey70",
@@ -317,37 +295,11 @@ compute_single_group <- function(group_name, ctx, color_up = "#B2182B", color_do
   if (is.null(group_df) || nrow(group_df) == 0) return(list(data = NULL, plot = NULL))
 
   # Build volcano – plot only the genes in the group, colored by DE status (same as main volcano)
-  plot_df <- group_df[!is.na(group_df$log2FoldChange) & !is.na(group_df$padj), , drop = FALSE]
-
-  sig_up   <- !is.na(plot_df$padj) & plot_df$padj < alpha & plot_df$log2FoldChange >= lfc_cutoff
-  sig_down <- !is.na(plot_df$padj) & plot_df$padj < alpha & plot_df$log2FoldChange <= -lfc_cutoff
-  plot_df$DE_class <- "not_significant"
-  plot_df$DE_class[sig_up]   <- "up"
-  plot_df$DE_class[sig_down] <- "down"
-
-  plot_df$neg_log10_padj <- -log10(pmax(plot_df$padj, .Machine$double.xmin))
-
-  volcano_plot <- ggplot2::ggplot(
-    plot_df,
-    ggplot2::aes(x = log2FoldChange, y = neg_log10_padj, color = DE_class)
-  ) +
-    ggplot2::geom_point(alpha = 0.8, size = 1.4) +
-    ggplot2::scale_color_manual(values = c(
-      up              = color_up,
-      down            = color_down,
-      not_significant = color_ns
-    )) +
-    ggplot2::geom_vline(xintercept = c(-lfc_cutoff, lfc_cutoff),
-                        linetype = "dashed", linewidth = 0.3) +
-    ggplot2::geom_hline(yintercept = -log10(alpha),
-                        linetype = "dashed", linewidth = 0.3) +
-    plot_theme_choice(plot_theme, base_size = 12, font_family = font_family) +
-    ggplot2::labs(
-      x     = "log2 fold change",
-      y     = "-log10 adjusted p-value",
-      title = gsub("_", " ", group_name),
-      color = "Class"
-    )
+  volcano_plot <- make_gene_group_volcano_plot(
+    group_df, group_name, alpha, lfc_cutoff,
+    color_up = color_up, color_down = color_down, color_ns = color_ns,
+    plot_theme = plot_theme, font_family = font_family, p_col = ctx$p_col %||% "padj"
+  )
 
   list(data = group_df, plot = volcano_plot)
 }
