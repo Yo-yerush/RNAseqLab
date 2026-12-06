@@ -25,6 +25,8 @@ source(file.path("R", "count_data_preview.R"), local = TRUE)
 source(file.path("R", "run_all.R"), local = TRUE)
 source(file.path("R", "build_uniprot_description_file.R"), local = TRUE)
 source(file.path("R", "build_refseq_gftf_description_file.R"), local = TRUE)
+methionine_overlay <- new.env()
+sys.source(file.path("R", "overlay_methionine_pathway_expression.R"), envir = methionine_overlay)
 source(file.path("legacy_scripts", "volcano_TEG_overlap_with_TE_families_RNAseq.R"), local = TRUE)
 source(file.path("legacy_scripts", "genes_into_groups.R"), local = TRUE)
 source(file.path("legacy_scripts", "kegg_analysis.R"), local = TRUE)
@@ -1578,6 +1580,20 @@ ui <- fluidPage(
                   div(class = "download-row", downloadButton("download_gene_group_table", "Download group table"))
                 )
               )
+            ),
+            tabPanel("Methionine pathway map - RA lab",
+              wellPanel(
+                fluidRow(
+                  column(4, numericInput("methionine_fc_limit", "|Log₂FC| color limit", value = 2, min = 0.1, step = 0.1)),
+                  column(4, radioButtons("methionine_box_style", "Box style",
+                    choices = c("Separate" = "separate", "Binned" = "binned"),
+                    selected = "separate", inline = TRUE
+                  )),
+                  column(4, br(), actionButton("build_methionine_pathway", "Build map", class = "btn-primary"))
+                ),
+                div(class = "muted", "Arabidopsis-curated map. Uses the shared Gene cutoff and Plot Settings colors. '|Log₂FC| color limit' sets the color scale.")
+              ),
+              uiOutput("methionine_pathway_result_ui")
             )
           )
         ),
@@ -8215,6 +8231,94 @@ server <- function(input, output, session) {
       d <- rv$gg_cache[[input$gene_group_select]]$data
       req(!is.null(d))
       write.csv(d, file, row.names = FALSE, na = "")
+    }
+  )
+
+  methionine_pathway_assignments <- reactive({
+    req(rv$de, input$build_methionine_pathway)
+    packages <- c("xml2", "jsonlite")
+    missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
+    if (length(missing)) stop("Install these R packages: ", paste(missing, collapse = ", "), call. = FALSE)
+    de <- rv$de
+    if ("original_gene_id" %in% names(de)) {
+      original <- trimws(as.character(de$original_gene_id))
+      tair <- grepl("^AT[1-5CM]G[0-9]{5}(\\.[0-9]+)?$", original, ignore.case = TRUE)
+      de$gene_id[tair] <- original[tair]
+    }
+    methionine_overlay$prepare_methionine_pathway(
+      de, list("p-col" = gene_p_col(), "p-cutoff" = input$alpha %||% 0.05)
+    )
+  })
+
+  methionine_pathway_svg <- reactive({
+    pathway <- methionine_pathway_assignments()
+    methionine_overlay$render_methionine_pathway_svg(
+      pathway,
+      limit = input$methionine_fc_limit %||% 2,
+      style = input$methionine_box_style %||% "separate",
+      color_down = input$color_down %||% "#2166AC",
+      color_up = input$color_up %||% "#B2182B"
+    )
+  })
+
+  observeEvent(input$build_methionine_pathway, {
+    if (is.null(rv$de)) {
+      showNotification("Load a DE results table or run DESeq2 first.", type = "warning")
+      return()
+    }
+    withProgress(message = "Building methionine pathway map…", value = 0.3, {
+      tryCatch({
+        n_assignments <- nrow(methionine_pathway_assignments()$assignments)
+        methionine_pathway_svg()
+        append_log("Methionine pathway map built:", n_assignments, "gene assignments.")
+      }, error = function(e) {
+        append_log("Methionine pathway map error:", conditionMessage(e))
+      })
+    })
+  })
+
+  output$methionine_pathway_result_ui <- renderUI({
+    if (is.null(rv$de)) {
+      return(div(class = "muted", "Load a DE results table or run DESeq2 to build the map."))
+    }
+    if (!isTruthy(input$build_methionine_pathway)) {
+      return(div(class = "muted", "Click Build map to overlay the current DE results."))
+    }
+    svg <- tryCatch(methionine_pathway_svg(), error = identity)
+    if (inherits(svg, "error")) {
+      return(div(class = "text-danger", "Map could not be built.", conditionMessage(svg)))
+    }
+    n_assignments <- nrow(methionine_pathway_assignments()$assignments)
+    status <- if (n_assignments > 0) {
+      sprintf("%d gene assignments using %s ≤ %s.", n_assignments, gene_p_col(), format(input$alpha %||% 0.05))
+    } else {
+      "No genes passed the Gene cutoff and mapped to a pathway reaction. Showing the reference map."
+    }
+    tagList(
+      div(class = "muted", status),
+      tags$img(
+        src = base64enc::dataURI(data = charToRaw(enc2utf8(as.character(svg))), mime = "image/svg+xml"),
+        alt = "RA lab methionine pathway map", style = "display: block; width: 100%; height: auto;"
+      ),
+      div(class = "download-row",
+          downloadButton("download_methionine_pathway_svg", "Download map SVG"),
+          if (n_assignments > 0) downloadButton("download_methionine_pathway_assignments", "Download assignments CSV"))
+    )
+  })
+
+  output$download_methionine_pathway_svg <- downloadHandler(
+    filename = "methionine_pathway_map_RA_lab.svg",
+    contentType = "image/svg+xml",
+    content = function(file) xml2::write_xml(methionine_pathway_svg(), file)
+  )
+
+  output$download_methionine_pathway_assignments <- downloadHandler(
+    filename = "methionine_pathway_assignments_RA_lab.csv",
+    content = function(file) {
+      assignments <- methionine_pathway_assignments()$assignments
+      req(nrow(assignments) > 0)
+      assignments$p_value_column <- gene_p_col()
+      utils::write.csv(assignments, file, row.names = FALSE, fileEncoding = "UTF-8")
     }
   )
 

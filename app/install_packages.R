@@ -6,7 +6,7 @@ options(repos = c(CRAN = "https://cloud.r-project.org"))
 cran_packages <- c(
   "shiny", "shinyFiles", "shinythemes", "DT", "ggplot2", "dplyr", "readr", "stringr", "tibble",
   "tidyr", "ggrepel", "RColorBrewer", "pheatmap", "ashr", "msigdbr", "VennDiagram", "readxl",
-  "rmarkdown", "knitr", "gridExtra", "patchwork"
+  "rmarkdown", "knitr", "gridExtra", "patchwork", "xml2", "jsonlite"
 )
 
 bioc_packages <- c(
