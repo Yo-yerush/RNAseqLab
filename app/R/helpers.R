@@ -4377,9 +4377,14 @@ run_gene_family_enrichment <- function(de_df, tax_id = 3702, direction = c("up",
 }
 
 go_offspring_terms <- function(go_id) {
+  unique(c(go_id, go_bp_descendants(go_id)[[1L]]))
+}
+
+go_bp_descendants <- function(go_ids) {
   if (!requireNamespace("GO.db", quietly = TRUE)) stop("Package GO.db is required.")
-  terms <- as.character(GO.db::GOBPOFFSPRING[[go_id]])
-  unique(c(go_id, terms[!is.na(terms)]))
+  if (!length(go_ids)) return(list())
+  descendants <- AnnotationDbi::mget(go_ids, GO.db::GOBPOFFSPRING, ifnotfound = NA)
+  lapply(descendants, function(ids) unique(as.character(ids[!is.na(ids)])))
 }
 
 go_term_title <- function(go_id) {
@@ -4388,12 +4393,20 @@ go_term_title <- function(go_id) {
   ifelse(is.na(out), go_id, out)
 }
 
-genes_matching_go_terms <- function(df, go_terms, go_col = "GO_BP_terms") {
-  if (!go_col %in% names(df)) return(character())
+go_gene_index <- function(df, go_col = "GO_BP_terms") {
+  if (!go_col %in% names(df)) return(list())
   txt <- as.character(df[[go_col]])
   txt[is.na(txt)] <- ""
-  hits <- grepl(paste(go_terms, collapse = "|"), txt)
-  unique(df$gene_id[hits])
+  terms <- regmatches(txt, gregexpr("\\bGO:[0-9]{7}\\b", txt, ignore.case = TRUE, perl = TRUE))
+  gene_ids <- as.character(df$gene_id)
+  keep <- !is.na(gene_ids) & nzchar(gene_ids)
+  terms <- terms[keep]
+  by_term <- split(rep(gene_ids[keep], lengths(terms)), toupper(unlist(terms, use.names = FALSE)))
+  lapply(by_term, unique)
+}
+
+go_genes_for_terms <- function(gene_index, terms) {
+  unique(as.character(unlist(gene_index[terms], use.names = FALSE)))
 }
 
 go_offspring_enrichment_stats <- function(category_genes, universe_genes, significant_genes) {
@@ -4450,42 +4463,43 @@ go_offspring_enrichment_stats <- function(category_genes, universe_genes, signif
   )
 }
 
-make_go_offspring_summary <- function(de_df, parent_go_ids, alpha = 0.05, lfc_cutoff = 1,
-                                      orgdb = "org.At.tair.db", keytype = "TAIR", p_col = "padj") {
+make_go_offspring_tables <- function(de_df, parent_go_ids, alpha = 0.05, lfc_cutoff = 1,
+                                     orgdb = "org.At.tair.db", keytype = "TAIR", p_col = "padj",
+                                     include_descendants = TRUE) {
+  parent_go_ids <- parse_go_ids(parent_go_ids)
+  if (!requireNamespace("GO.db", quietly = TRUE)) stop("Package GO.db is required.")
+  invalid <- parent_go_ids[!go_term_ontology(parent_go_ids) %in% "BP"]
+  if (length(invalid)) {
+    stop("Enter valid GO Biological Process IDs. Unrecognized or non-BP IDs: ", paste(invalid, collapse = ", "))
+  }
+  descendants <- go_bp_descendants(parent_go_ids)
   de_df <- add_go_bp_column(de_df, orgdb = orgdb, keytype = keytype)
   de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
-  parent_go_ids <- trimws(unlist(strsplit(parent_go_ids, ",|;|\\s+")))
-  parent_go_ids <- unique(toupper(parent_go_ids[parent_go_ids != ""]))
-  if (!length(parent_go_ids)) stop("Enter at least one parent GO ID.")
-
-  annotated <- !is.na(de_df$GO_BP_terms) & nzchar(trimws(as.character(de_df$GO_BP_terms)))
-  universe_genes <- unique(as.character(de_df$gene_id[annotated]))
-  universe_genes <- universe_genes[!is.na(universe_genes) & nzchar(universe_genes)]
+  gene_index <- go_gene_index(de_df)
+  universe_genes <- go_genes_for_terms(gene_index, names(gene_index))
   if (!length(universe_genes)) stop("No tested genes have usable GO Biological Process annotations.")
-  significant_genes <- unique(as.character(de_df$gene_id[
-    annotated & de_df$DE_class %in% c("up", "down")
-  ]))
+  up_genes <- intersect(universe_genes, de_df$gene_id[de_df$DE_class == "up"])
+  down_genes <- intersect(universe_genes, de_df$gene_id[de_df$DE_class == "down"])
+  significant_genes <- union(up_genes, down_genes)
 
   rows <- lapply(parent_go_ids, function(go_id) {
-    terms <- go_offspring_terms(go_id)
-    genes <- intersect(genes_matching_go_terms(de_df, terms), universe_genes)
-    sub <- de_df[de_df$gene_id %in% genes, , drop = FALSE]
-    sig <- sub[sub$DE_class %in% c("up", "down"), , drop = FALSE]
-    up_ids <- sort(unique(sig$gene_id[sig$DE_class == "up"]))
-    down_ids <- sort(unique(sig$gene_id[sig$DE_class == "down"]))
-    sig_ids <- sort(unique(sig$gene_id))
+    offspring_ids <- descendants[[go_id]]
+    genes <- go_genes_for_terms(gene_index, c(go_id, offspring_ids))
+    up_ids <- sort(intersect(genes, up_genes))
+    down_ids <- sort(intersect(genes, down_genes))
+    sig_ids <- sort(union(up_ids, down_ids))
     counts <- data.frame(
       Parent_GO_ID = go_id,
       Category = go_term_title(go_id),
-      Offspring_terms = length(terms),
-      Total = length(unique(sub$gene_id)),
+      Offspring_terms = length(offspring_ids),
+      Total = length(genes),
       Upregulated = length(up_ids),
       Downregulated = length(down_ids),
       Significant = length(sig_ids),
       Upregulated_gene_ids = paste(up_ids, collapse = "; "),
       Downregulated_gene_ids = paste(down_ids, collapse = "; "),
       Significant_gene_ids = paste(sig_ids, collapse = "; "),
-      Percentage = ifelse(length(unique(sub$gene_id)) > 0, paste0(round(100 * length(unique(sig$gene_id)) / length(unique(sub$gene_id)), 2), "%"), "NA"),
+      Percentage = if (length(genes)) paste0(round(100 * length(sig_ids) / length(genes), 2), "%") else "NA",
       stringsAsFactors = FALSE
     )
     cbind(
@@ -4497,10 +4511,78 @@ make_go_offspring_summary <- function(de_df, parent_go_ids, alpha = 0.05, lfc_cu
       )
     )
   })
-  out <- do.call(rbind, rows)
-  out$FDR <- stats::p.adjust(out$P_value, method = "BH")
+  parents <- do.call(rbind, rows)
+  parents$FDR <- stats::p.adjust(parents$P_value, method = "BH")
+  rownames(parents) <- NULL
+  offspring <- if (isTRUE(include_descendants)) {
+    go_offspring_term_table(descendants, gene_index, universe_genes, significant_genes)
+  } else {
+    NULL
+  }
+  list(parents = parents, offspring = offspring)
+}
+
+go_offspring_term_table <- function(descendants, gene_index, universe_genes, significant_genes) {
+  offspring_ids <- unique(unlist(descendants, use.names = FALSE))
+
+  term_descendants <- go_bp_descendants(offspring_ids)
+  counts <- vapply(seq_along(offspring_ids), function(i) {
+    genes <- go_genes_for_terms(gene_index, c(offspring_ids[i], term_descendants[[i]]))
+    c(length(genes), if (length(genes)) sum(genes %in% significant_genes) else 0L)
+  }, integer(2L))
+  total <- counts[1L, ]
+  significant <- counts[2L, ]
+  background_total <- length(universe_genes)
+  background_significant <- length(significant_genes)
+  expected <- total * background_significant / background_total
+  testable <- total > 0 & total < background_total &
+    background_significant > 0 & background_significant < background_total
+
+  # The upper hypergeometric tail is the one-sided Fisher enrichment p-value.
+  p_values <- rep(NA_real_, length(offspring_ids))
+  p_values[testable] <- stats::phyper(
+    significant[testable] - 1L, background_significant,
+    background_total - background_significant, total[testable], lower.tail = FALSE
+  )
+  fdr <- rep(NA_real_, length(offspring_ids))
+  fdr[testable] <- stats::p.adjust(p_values[testable], method = "BH")
+  term_names <- character()
+  if (length(offspring_ids)) {
+    labels <- suppressMessages(AnnotationDbi::select(
+      GO.db::GO.db, keys = offspring_ids, keytype = "GOID", columns = "TERM"
+    ))
+    term_names <- labels$TERM[match(offspring_ids, labels$GOID)]
+  }
+  terms <- data.frame(
+    Offspring_GO_ID = offspring_ids,
+    GO_term = term_names,
+    Total = total,
+    Significant = significant,
+    Expected_significant = expected,
+    Fold_enrichment = ifelse(expected > 0, significant / expected, NA_real_),
+    P_value = p_values,
+    FDR = fdr,
+    stringsAsFactors = FALSE
+  )
+
+  # Expand to one row per parent-term pair after testing each term once.
+  links <- data.frame(
+    Parent_GO_ID = rep(names(descendants), lengths(descendants)),
+    Offspring_GO_ID = unlist(descendants, use.names = FALSE),
+    stringsAsFactors = FALSE
+  )
+  matched <- terms[match(links$Offspring_GO_ID, terms$Offspring_GO_ID), , drop = FALSE]
+  out <- cbind(links["Parent_GO_ID"], matched)
+  out <- out[order(match(out$Parent_GO_ID, names(descendants)), out$FDR, out$P_value, out$Offspring_GO_ID), ]
   rownames(out) <- NULL
   out
+}
+
+make_go_offspring_summary <- function(de_df, parent_go_ids, alpha = 0.05, lfc_cutoff = 1,
+                                      orgdb = "org.At.tair.db", keytype = "TAIR", p_col = "padj") {
+  make_go_offspring_tables(
+    de_df, parent_go_ids, alpha, lfc_cutoff, orgdb, keytype, p_col, include_descendants = FALSE
+  )$parents
 }
 
 parse_pmn_pathway_codes <- function(pathway_codes) {
@@ -4615,6 +4697,7 @@ make_abiotic_stress_table <- function(de_df, dataset = c("all", "up", "down"), a
   dataset <- match.arg(dataset)
   de_df <- add_go_bp_column(de_df, orgdb = orgdb, keytype = keytype)
   de_df <- classify_de(de_df, alpha = alpha, lfc_cutoff = lfc_cutoff, p_col = p_col)
+  gene_index <- go_gene_index(de_df)
   bg_total <- unique(de_df$gene_id)
   if (dataset == "all") bg_sig <- unique(de_df$gene_id[de_df$DE_class %in% c("up", "down")])
   if (dataset == "up") bg_sig <- unique(de_df$gene_id[de_df$DE_class == "up"])
@@ -4639,7 +4722,7 @@ make_abiotic_stress_table <- function(de_df, dataset = c("all", "up", "down"), a
 
   rows <- lapply(names(stress_parents), function(key) {
     terms <- go_offspring_terms(stress_parents[[key]])
-    term_genes <- genes_matching_go_terms(de_df, terms)
+    term_genes <- go_genes_for_terms(gene_index, terms)
     a <- length(intersect(term_genes, bg_sig))
     b <- length(setdiff(term_genes, bg_sig))
     c <- length(setdiff(bg_sig, term_genes))

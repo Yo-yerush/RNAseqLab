@@ -1709,15 +1709,20 @@ ui <- fluidPage(
               wellPanel(
                 fluidRow(
                   column(8, uiOutput("parent_go_ids_ui")),
-                  column(4, br(), actionButton("run_offspring", "Create offspring summary", class = "btn-primary", style = "width:100%;"))
+                  column(4, br(), actionButton("run_offspring", "Run GO offspring analysis", class = "btn-primary", style = "width:100%;"))
                 ),
-                div(class = "muted", "For each parent and its offspring terms, a one-sided Fisher test evaluates enrichment among significant DE genes. The background is all tested genes with usable BP annotations; FDR is adjusted across the entered parent IDs.")
+                radioButtons("go_offspring_view", "Show",
+                  choices = c("Parent summary" = "parents", "Offspring terms" = "offspring"),
+                  selected = "parents", inline = TRUE
+                ),
+                div(class = "muted",
+                  "One-sided Fisher enrichment uses all tested genes with usable GO Biological Process annotations as background. Parent summary combines each parent with its descendants. Offspring terms lists all descendants, with FDR adjusted across unique tested offspring terms."
+                )
               ),
               fluidRow(
                 column(12,
-                  h4("GO offspring summary table"),
                   DTOutput("offspring_table"),
-                  div(class = "download-row", downloadButton("download_offspring", "Download offspring table"))
+                  div(class = "download-row", downloadButton("download_offspring", "Download current table"))
                 )
               )
             ),
@@ -3197,9 +3202,12 @@ server <- function(input, output, session) {
   })
 
   output$parent_go_ids_ui <- renderUI({
-    d <- tryCatch(go_display_data(), error = function(e) NULL)
-    if ((is.null(d) || nrow(d) == 0) && rv$go_trigger > 0) {
-      d <- tryCatch(get_cached_go(input$go_direction), error = function(e) NULL)
+    d <- NULL
+    if (identical(input$ontology, "BP")) {
+      d <- tryCatch(go_display_data(), error = function(e) NULL)
+      if ((is.null(d) || nrow(d) == 0) && rv$go_trigger > 0) {
+        d <- tryCatch(get_cached_go(input$go_direction), error = function(e) NULL)
+      }
     }
     ids <- if (!is.null(d) && nrow(d) > 0 && "GO.ID" %in% names(d)) {
       head(stats::na.omit(as.character(d$GO.ID)), 3)
@@ -3208,7 +3216,7 @@ server <- function(input, output, session) {
     }
     textAreaInput(
       "parent_go_ids",
-      "Parent GO IDs for offspring summary",
+      "Parent GO Biological Process IDs",
       rows = 2,
       value = paste(ids, collapse = ", "),
       placeholder = "Example: GO:0006950. Separate multiple GO IDs with comma, semicolon, or space."
@@ -6259,23 +6267,36 @@ server <- function(input, output, session) {
 
   observeEvent(input$run_offspring, {
     req(rv$de)
-    append_log("Creating GO offspring summary", level = "STEP")
-    tryCatch({
-      rv$offspring <- make_go_offspring_summary(
-        rv$de, input$parent_go_ids, input$alpha, input$lfc_cutoff,
-         p_col = gene_p_col(),
-        orgdb = input$go_orgdb %||% "org.At.tair.db",
-        keytype = input$go_keytype %||% "TAIR"
-      )
-      append_log("GO offspring summary created:", nrow(rv$offspring), "parent terms.")
-    }, error = function(e) {
-      showNotification(e$message, type = "error", duration = 12)
-      append_log("GO offspring error:", e$message)
+    rv$offspring <- NULL
+    append_log("Running GO offspring analysis", level = "STEP")
+    withProgress(message = "Running GO offspring analysis", value = 0.3, {
+      tryCatch({
+        rv$offspring <- make_go_offspring_tables(
+          rv$de, input$parent_go_ids, input$alpha, input$lfc_cutoff,
+          p_col = gene_p_col(),
+          orgdb = input$go_orgdb %||% "org.At.tair.db",
+          keytype = input$go_keytype %||% "TAIR"
+        )
+        append_log("GO offspring analysis complete:", nrow(rv$offspring$parents), "parents and",
+                   nrow(rv$offspring$offspring), "parent-offspring pairs.")
+      }, error = function(e) {
+        showNotification(e$message, type = "error", duration = 12)
+        append_log("GO offspring error:", e$message)
+      })
     })
   })
-  output$offspring_table <- renderDT({
+
+  go_offspring_display_data <- reactive({
     req(rv$offspring)
-    datatable(rv$offspring, rownames = FALSE, options = list(pageLength = 10, scrollX = TRUE))
+    rv$offspring[[input$go_offspring_view %||% "parents"]]
+  })
+
+  output$offspring_table <- renderDT({
+    d <- go_offspring_display_data()
+    validate(need(nrow(d) > 0, "None of the entered GO IDs has offspring terms."))
+    offspring_view <- identical(input$go_offspring_view, "offspring")
+    datatable(d, rownames = FALSE, filter = if (offspring_view) "top" else "none",
+              options = list(pageLength = 10, scrollX = TRUE, order = list()))
   })
 
   observeEvent(input$run_stress, {
@@ -8047,8 +8068,11 @@ server <- function(input, output, session) {
     }
   )
   output$download_offspring <- downloadHandler(
-    filename = function() paste0("GO_offspring_summary_", Sys.Date(), ".csv"),
-    content = function(file) { req(rv$offspring); write.csv(rv$offspring, file, row.names = FALSE, na = "") }
+    filename = function() {
+      name <- if (identical(input$go_offspring_view, "offspring")) "GO_offspring_terms" else "GO_offspring_summary"
+      paste0(name, "_", Sys.Date(), ".csv")
+    },
+    content = function(file) write.csv(go_offspring_display_data(), file, row.names = FALSE, na = "")
   )
   output$download_stress <- download_plot_server(stress_plot_reactive, reactive(input$format_stress), "abiotic_stress", reactive(input$go_plot_width), reactive(input$go_plot_height))
   output$download_stress_table <- downloadHandler(
