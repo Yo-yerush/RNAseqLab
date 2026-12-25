@@ -4559,6 +4559,7 @@ server <- function(input, output, session) {
           paste0("Genes: ", nrow(dfc)),
           paste0("Up: ", sum(dfc$DE_class == "up", na.rm = TRUE)),
           paste0("Down: ", sum(dfc$DE_class == "down", na.rm = TRUE)),
+          paste0("\nThresholds: ", gene_p_col(), " < ", input$alpha, ", |log₂FC| ≥ ", input$lfc_cutoff),
           formula_line,
           contrast_line,
           sep = "\n"
