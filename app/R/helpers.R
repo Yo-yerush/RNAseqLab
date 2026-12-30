@@ -4515,25 +4515,27 @@ make_go_offspring_tables <- function(de_df, parent_go_ids, alpha = 0.05, lfc_cut
   parents$FDR <- stats::p.adjust(parents$P_value, method = "BH")
   rownames(parents) <- NULL
   offspring <- if (isTRUE(include_descendants)) {
-    go_offspring_term_table(descendants, gene_index, universe_genes, significant_genes)
+    go_offspring_term_table(descendants, gene_index, universe_genes, up_genes, down_genes)
   } else {
     NULL
   }
   list(parents = parents, offspring = offspring)
 }
 
-go_offspring_term_table <- function(descendants, gene_index, universe_genes, significant_genes) {
+go_offspring_term_table <- function(descendants, gene_index, universe_genes, up_genes, down_genes) {
   offspring_ids <- unique(unlist(descendants, use.names = FALSE))
 
   term_descendants <- go_bp_descendants(offspring_ids)
   counts <- vapply(seq_along(offspring_ids), function(i) {
     genes <- go_genes_for_terms(gene_index, c(offspring_ids[i], term_descendants[[i]]))
-    c(length(genes), if (length(genes)) sum(genes %in% significant_genes) else 0L)
-  }, integer(2L))
+    is_up <- genes %in% up_genes
+    is_down <- genes %in% down_genes
+    c(length(genes), sum(is_up | is_down), sum(is_up), sum(is_down))
+  }, integer(4L))
   total <- counts[1L, ]
   significant <- counts[2L, ]
   background_total <- length(universe_genes)
-  background_significant <- length(significant_genes)
+  background_significant <- length(union(up_genes, down_genes))
   expected <- total * background_significant / background_total
   testable <- total > 0 & total < background_total &
     background_significant > 0 & background_significant < background_total
@@ -4558,6 +4560,8 @@ go_offspring_term_table <- function(descendants, gene_index, universe_genes, sig
     GO_term = term_names,
     Total = total,
     Significant = significant,
+    Upregulated = counts[3L, ],
+    Downregulated = counts[4L, ],
     Expected_significant = expected,
     Fold_enrichment = ifelse(expected > 0, significant / expected, NA_real_),
     P_value = p_values,
